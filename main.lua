@@ -62,7 +62,8 @@ local Config = {
     PlayerListOpen = true,
 
     -- Modos
-    CameraLockEnabled = false, -- OFF por padrao (mais legit; M2 controla a camera manualmente)
+    CameraLockMode = "assist", -- "off" | "assist" | "lock" (ASSIST = soft camera assist padrao)
+    CameraLockEnabled = false, -- legado/compat (derivado pelo modo)
     SilentAimEnabled = true,
     WeaponMode = "auto", -- "auto" | "melee" | "gun" | "fruit" | "sword"
     AutoSlotAdapt = true, -- detecta slot/tool (1 soco, 2 fruta, 3 sword, 4 gun) e aplica preset
@@ -70,7 +71,8 @@ local Config = {
     MouseFollowTarget = true,      -- usa mousemoverel/mouse_move (se o executor suportar) para puxar o cursor ao alvo
     FollowCursor = true,           -- alias (HUD/compat)
     AggressiveSilent = true,       -- modo SKILL AIM: reescrita mais agressiva para skills/ataques acertarem no alvo
-    PauseAimbotOnRMB = true,       -- segura M2 para mover camera livremente; aimbot nao forca mousemoverel contra LockCurrentPosition
+    PauseAimbotOnRMB = false,      -- M2 não interfere quando aimbot ON (lock out M2). Rotação M2 livre só com aimbot OFF.
+    ArrowCameraTurnBoost = 1.35,   -- boost suave de giro horizontal nas setas Left/Right (Air PvP)
 
     -- 3D aim (desacopla ataques da posicao 2D do cursor/tela)
     Force3DAimOffscreen = true,   -- alvo fora da tela/atras: forca calculo vetorial 3D direto (sem depender de projecao do cursor)
@@ -89,15 +91,18 @@ local Config = {
     TargetPriority = "smart", -- "smart" | "closest" | "lowest_hp"
     PriorityMode = "Smart", -- alias/label solicitado (preset universal)
 
-    SelectionRadius = 35000,  -- alcance para adquirir novo alvo
-    StickyRange = 35000,      -- alcance para manter o alvo atual
+    SelectionRadius = 1200,   -- alcance padr?o (metade de 1 ilha) para adquirir novo alvo
+    StickyRange = 1200,       -- alcance padr?o para manter o alvo atual (sincronizado)
     StickySightGrace = 1.10,  -- tempo mantendo alvo atual se perder visao momentanea (apenas alvos a frente)
     SwitchScoreMargin = 0.20, -- novo alvo precisa ser bem melhor para trocar
     NearMax = 130,
     MidMax = 650,
 
     -- Prioridade (FOV / distancia / vida)
-    MaxAcquireFOV = 420,      -- px para aceitar alvo novo
+    FovEnabled = true,        -- FOV cir?rgico l?gico (filtro de aquisi??o autom?tica)
+    FovRadius = 240,          -- px (raio do FOV a partir do centro da tela) - bot?o: 160/240/330
+    FovCircleMode = "always", -- "always" (padr?o: anel ativo no centro) | "off_only" | "hide" (anel visual; limite l?gico independe)
+    MaxAcquireFOV = 420,      -- px para aceitar alvo novo (scoring interno)
     MaxKeepFOV = 1800,        -- px para manter alvo atual (bem maior = sticky)
     PreferCrosshair = 0.52,
     PreferDistance = 0.30,
@@ -144,6 +149,30 @@ local Config = {
     VerticalDamping = 0.35,
     GravityCompensation = 0,
 
+    -- Predição avançada / perfis de projétil
+    ProjectileSpeedMode = "auto", -- auto | fast | medium | slow
+    ProjectileSpeedFast = 2400,
+    ProjectileSpeedMedium = 1200,
+    ProjectileSpeedSlow = 650,
+    ProjectileSpeedAutoGun = 1800,
+    ProjectileSpeedAutoFruit = 900,
+    ProjectileSpeedAutoSword = 1400,
+    ProjectileSpeedAutoMelee = 99999,
+    GravityYCompensation = 0.45, -- fração de workspace.Gravity no eixo Y quando alvo em queda livre
+
+    -- Cursor follow (hot path)
+    MouseMoveCooldown = 0, -- 0 = mover em todos os frames do RenderStepped
+    MouseMoveFastGain = 85, -- ganho exponencial do follow
+    MouseMoveSnapDistance = 3, -- <= px aplica 1:1
+
+    -- Trigger M1 (opcional) - ON por padr?o (toggle s? no HUD; sem bind no T)
+    TriggerEnabled = true,
+    TriggerMaxPixelRadius = 14,
+    TriggerCooldown = 0.08,
+    TriggerRequireOnScreen = true,
+    TriggerIgnoreSafeZone = true,
+    TriggerIgnoreForceField = true,
+
     -- Silent Aim / hooks
     RewriteRemotes = true,
     RewriteCFrames = true,
@@ -159,6 +188,15 @@ local Config = {
     -- Cores da aura do alvo (selecionaveis no HUD)
     HighlightColor = Color3.fromRGB(255, 45, 55),
     HighlightOutlineColor = Color3.fromRGB(255, 45, 55),
+
+    -- Perfis automáticos por slot (Etapa 2): cor da aura + balística padrão (quando VEL=AUTO)
+    -- Slot 1 = Melee (soco), Slot 2 = Fruit (fruta), Slot 3 = Sword (espada), Slot 4 = Gun (arma)
+    SlotProfiles = {
+        melee = { name = "MELEE", color = Color3.fromRGB(255, 45, 55), outline = Color3.fromRGB(255, 45, 55), projectileSpeed = 99999, aoeGround = false },
+        fruit = { name = "FRUIT", color = Color3.fromRGB(255, 45, 55), outline = Color3.fromRGB(255, 45, 55), projectileSpeed = 1100,  aoeGround = true  },
+        sword = { name = "SWORD", color = Color3.fromRGB(255, 45, 55), outline = Color3.fromRGB(255, 45, 55), projectileSpeed = 1650,  aoeGround = false },
+        gun   = { name = "GUN",   color = Color3.fromRGB(255, 45, 55), outline = Color3.fromRGB(255, 45, 55), projectileSpeed = 1400,  aoeGround = false },
+    }
 }
 
 local Keybinds = {
@@ -166,6 +204,7 @@ local Keybinds = {
     Menu        = Enum.KeyCode.RightControl,
     Panic       = Enum.KeyCode.Delete,
     CycleTarget = Enum.KeyCode.G,
+    Trigger     = nil, -- sem bind de teclado (T = Transforma??o/V4 no Blox Fruits)
 }
 
 -- ============================ STATE & CACHE ============================
@@ -173,6 +212,8 @@ local State = {
     Locked = nil,
     ManualLock = nil,
     AimPoint = nil,
+    AimPointRawPredicted = nil,
+    AimPointVisual = nil,
     SmoothedAimPoint = nil,
     TargetDist = huge,
     TargetScreenDist = huge,
@@ -187,7 +228,7 @@ local State = {
     GUI = nil,
     HUD = {},
     PlayerAllow = {}, -- [UserId] = boolean
-    VelSamples = {},  -- [Player] = {vel,last,accel}
+    VelSamples = {},  -- [Player] = {vel,last,accel,lastPos,lastT,teleportAt}
     LastVisibleAt = 0,
     LastValidAt = 0,
     ListDirty = true,
@@ -208,6 +249,23 @@ local State = {
     ActivePresetName = nil,
     CursorHiddenApplied = false,
     LastMouseMoveAt = 0,
+    LastMouseMovePos = nil,
+
+    -- Hot path cache (mouse/GUI)
+    MouseMoveRelFn = nil,
+    MouseMoveAbsFn = nil,
+    MouseMoveFnsCached = false,
+    GuiInsetCache = Vector2.new(0, 36),
+    GuiInsetCacheAt = 0,
+    AimDotScreenGui = nil,
+    AimViewportPos2 = nil, -- projeção 2D (viewport) do AimPoint atual
+    AimViewportOnScreen = false,
+    AimViewportInFront = false,
+
+    -- Input / trigger state
+    LastTriggerAt = 0,
+    TriggerHeld = false,
+    LastProjectileSpeedName = "AUTO",
     SubPixelX = 0,
     SubPixelY = 0,
     SlotHint = nil,      -- hint por tecla 1-4 (melee/fruit/sword/gun)
@@ -225,6 +283,16 @@ local State = {
     TargetOnScreen = false,
     TargetInFront = false,
     TargetIsOffscreen = true,
+
+    -- Etapa 2: Skill-Release Snap / AoE / Invulnerabilidade
+    SkillSnapFrames = 0,
+    SkillSnapAt = 0,
+    TargetInvulnerable = false,
+    TargetInvulnReason = nil,
+    TargetOnGround = false,
+    AoeGroundActive = false,
+    ActiveSlotProfileKey = "melee",
+    ActiveSlotColor = Color3.fromRGB(255, 45, 55),
 }
 
 local Cache = setmetatable({}, { __mode = "k" })
@@ -322,6 +390,98 @@ local SLOT_PRESETS = {
     },
 }
 
+local function getSlotProfile(slotType)
+    local profiles = Config and Config.SlotProfiles
+    if type(profiles) ~= "table" then return nil end
+    local key = tostring(slotType or "none"):lower()
+    return profiles[key]
+end
+
+local function getActiveSlotType()
+    local mode = tostring((Config and Config.WeaponMode) or "auto"):lower()
+    if mode == "melee" or mode == "fruit" or mode == "sword" or mode == "gun" then
+        return mode
+    end
+    local slot = tostring((State and State.CurrentSlotType) or "none"):lower()
+    if slot == "melee" or slot == "fruit" or slot == "sword" or slot == "gun" then
+        return slot
+    end
+    local hint = tostring((State and State.SlotHint) or ""):lower()
+    if hint == "melee" or hint == "fruit" or hint == "sword" or hint == "gun" then
+        return hint
+    end
+    local last = tostring((State and State.LastActiveSlotType) or ""):lower()
+    if last == "melee" or last == "fruit" or last == "sword" or last == "gun" then
+        return last
+    end
+    local profKey = tostring((State and State.ActiveSlotProfileKey) or ""):lower()
+    if profKey == "melee" or profKey == "fruit" or profKey == "sword" or profKey == "gun" then
+        return profKey
+    end
+    return "melee"
+end
+
+local function syncActiveSlotProfile(slotType)
+    local key = tostring(slotType or getActiveSlotType() or "melee"):lower()
+    if key == "none" then
+        local last = tostring((State and State.LastActiveSlotType) or ""):lower()
+        if last == "melee" or last == "fruit" or last == "sword" or last == "gun" then
+            key = last
+        else
+            key = getActiveSlotType()
+        end
+    end
+    local prof = getSlotProfile(key)
+    if not prof then
+        key = "melee"
+        prof = getSlotProfile(key)
+    end
+    -- Atualiza apenas o slot/perfil ativo (bal?stica/labels). N?O altera cor global escolhida no menu.
+    State.ActiveSlotProfileKey = key
+    if key == "melee" or key == "fruit" or key == "sword" or key == "gun" then
+        State.LastActiveSlotType = key
+    end
+    -- Garante que a cor global exista (fallback vermelho carmesim)
+    if typeof(State.ActiveSlotColor) ~= "Color3" then
+        State.ActiveSlotColor = Config.HighlightColor or Color3.fromRGB(255, 45, 55)
+    end
+    if typeof(Config.HighlightColor) ~= "Color3" then
+        Config.HighlightColor = State.ActiveSlotColor or Color3.fromRGB(255, 45, 55)
+    end
+    Config.HighlightOutlineColor = Config.HighlightColor
+    return prof, key
+end
+
+local function setGlobalAuraColor(color, slotType)
+    if typeof(color) ~= "Color3" then return nil end
+    -- Cor global ?nica: aplica em todos os slots/perfis + estado/config (aura + anel FOV)
+    local profiles = Config and Config.SlotProfiles
+    if type(profiles) == "table" then
+        for _, k in ipairs({"melee", "fruit", "sword", "gun"}) do
+            local prof = profiles[k]
+            if type(prof) == "table" then
+                prof.color = color
+                prof.outline = color
+            end
+        end
+    end
+    Config.HighlightColor = color
+    Config.HighlightOutlineColor = color
+    State.ActiveSlotColor = color
+
+    local key = tostring(slotType or getActiveSlotType() or State.ActiveSlotProfileKey or "melee"):lower()
+    if key ~= "melee" and key ~= "fruit" and key ~= "sword" and key ~= "gun" then
+        key = tostring(State.ActiveSlotProfileKey or "melee")
+    end
+    State.ActiveSlotProfileKey = key
+    return getSlotProfile(key), key
+end
+
+-- Compat: nome antigo (agora aplica cor global)
+local function setSlotProfileColor(slotType, color)
+    return setGlobalAuraColor(color, slotType)
+end
+
 local function cloneConfigDefaults()
     local keys = {
         "AimPart","FireDelay","PredictionEnabled",
@@ -357,6 +517,13 @@ local function applyAimPreset(slotType)
     else
         State.ActivePresetName = nil
     end
+
+    -- Etapa 2: sincroniza cor da aura + perfil balístico do slot ativo
+    local profKey = slotType
+    if profKey ~= "melee" and profKey ~= "fruit" and profKey ~= "sword" and profKey ~= "gun" then
+        profKey = getActiveSlotType()
+    end
+    syncActiveSlotProfile(profKey)
 end
 
 local function inferToolType(tool)
@@ -502,12 +669,20 @@ local function safeVec3(v, fallback)
 end
 
 
-local function getGuiInsetVec()
+local function getGuiInsetVec(force)
+    local now = nowClock()
+    if (not force) and State.GuiInsetCache and (now - (tonumber(State.GuiInsetCacheAt) or 0)) < 0.5 then
+        return State.GuiInsetCache
+    end
     local ok, inset = pcall(function() return GuiService:GetGuiInset() end)
     if ok and typeof(inset) == "Vector2" then
+        State.GuiInsetCache = inset
+        State.GuiInsetCacheAt = now
         return inset
     end
-    return Vector2.new(0, 0)
+    State.GuiInsetCache = State.GuiInsetCache or Vector2.new(0, 0)
+    State.GuiInsetCacheAt = now
+    return State.GuiInsetCache
 end
 
 local _bypassGetMouseLocationHook = false
@@ -531,10 +706,34 @@ local function getMousePos()
     return Vector2.new(m.X - inset.X, m.Y - inset.Y)
 end
 
-local function getScreenDist(worldPos)
+local function projectToViewportAtCFrame(camCFrame, fovDeg, viewportSize, worldPos)
+    -- Proje??o manual aproximada para um CFrame arbitr?rio (usada na compensa??o de rota??o da c?mera)
+    if typeof(worldPos) ~= "Vector3" or typeof(camCFrame) ~= "CFrame" then return nil, false, false end
+    local vsX = math.max(1, (viewportSize and viewportSize.X) or 1)
+    local vsY = math.max(1, (viewportSize and viewportSize.Y) or 1)
+    local rel = camCFrame:PointToObjectSpace(worldPos)
+    local rx, ry, rz = rel.X, rel.Y, -rel.Z -- c?mera olha em -Z
+    if rz <= 1e-4 then
+        return nil, false, false
+    end
+    local aspect = vsX / vsY
+    local yTan = math.tan(math.rad(tonumber(fovDeg) or 70) * 0.5)
+    local xTan = yTan * aspect
+    if xTan <= 1e-6 or yTan <= 1e-6 then
+        return nil, false, false
+    end
+    local ndcX = rx / (rz * xTan)
+    local ndcY = ry / (rz * yTan)
+    local sx = (ndcX * 0.5 + 0.5) * vsX
+    local sy = (-ndcY * 0.5 + 0.5) * vsY
+    local onScreen = (sx >= 0 and sx <= vsX and sy >= 0 and sy <= vsY)
+    return Vector2.new(sx, sy), onScreen, true
+end
+
+local function projectAimToScreen(worldPos)
     local cam = State.Camera
-    if not cam then return huge, false, false end
-    if typeof(worldPos) ~= "Vector3" then return huge, false, false end
+    if not cam then return nil, false, false, huge, nil end
+    if typeof(worldPos) ~= "Vector3" then return nil, false, false, huge, nil end
 
     local v3, _ = cam:WorldToViewportPoint(worldPos)
     local m = getMousePos()
@@ -548,20 +747,18 @@ local function getScreenDist(worldPos)
 
     local inFront = (typeof(v3) == "Vector3") and (v3.Z > 0)
     local onScreen = false
+    local pos2 = nil
+
     if inFront then
         local margin = 50
         onScreen = (v3.X >= -margin) and (v3.X <= (vsX + margin)) and (v3.Y >= -margin) and (v3.Y <= (vsY + margin))
+        pos2 = Vector2.new(v3.X, v3.Y)
+        local dx = pos2.X - m.X
+        local dy = pos2.Y - m.Y
+        return pos2, onScreen, true, sqrt(dx * dx + dy * dy), m
     end
 
-    if inFront then
-        local dx = v3.X - m.X
-        local dy = v3.Y - m.Y
-        local dist2d = sqrt(dx * dx + dy * dy)
-        return dist2d, onScreen, true
-    end
-
-    -- Atras da camera (Z negativo): a projecao do Roblox vem invertida.
-    -- Espelhamos em torno do centro para obter uma direcao de tela estavel (360).
+    -- Atras da camera (Z negativo): projecao invertida para direcao estavel.
     local cx = vsX * 0.5
     local cy = vsY * 0.5
     local dxFromCenter = -((v3.X or cx) - cx)
@@ -583,11 +780,12 @@ local function getScreenDist(worldPos)
 
     local dx = tx - m.X
     local dy = ty - m.Y
-    local dist2d = sqrt(dx * dx + dy * dy)
+    return Vector2.new(tx, ty), false, false, sqrt(dx * dx + dy * dy) + 260, m
+end
 
-    -- Penalidade moderada (nao infinita) para nao "roubar" alvo da mira sem necessidade,
-    -- mas ainda permitir tracking/lock 360 quando apropriado.
-    return dist2d + 260, false, false
+local function getScreenDist(worldPos)
+    local _, onScreen, inFront, dist2d = projectAimToScreen(worldPos)
+    return dist2d, onScreen, inFront
 end
 
 local function getCameraLookAlignment(worldPos)
@@ -940,15 +1138,44 @@ end
 local function getDynamicAimPoint(e)
     if not e then return nil end
 
-    local chestPos = getChestAimPoint(e)
+    local chestPos, chestPart = getChestAimPoint(e)
     local headPos = getHeadAimPoint(e)
 
     if not chestPos and not headPos then return nil end
     if not chestPos then return headPos end
     if not headPos then return chestPos end
 
+    -- Sele??o inteligente por ?ngulo de eleva??o (Camada Interna / Hitbox Din?mica):
+    -- se estou acima do alvo => prioriza cabe?a/parte superior
+    -- se estou no mesmo n?vel => prioriza tronco (UpperTorso)
+    local myPos = (State.MyHead and State.MyHead.Position)
+        or (State.MyRoot and State.MyRoot.Position)
+        or (State.Camera and State.Camera.CFrame.Position)
+    local targetPos = (e.root and e.root.Parent and e.root.Position)
+        or (chestPart and chestPart.Parent and chestPart.Position)
+        or chestPos
+
+    if typeof(myPos) == "Vector3" and typeof(targetPos) == "Vector3" then
+        local dy = myPos.Y - targetPos.Y
+        local horiz = Vector3.new(myPos.X - targetPos.X, 0, myPos.Z - targetPos.Z).Magnitude
+        -- "Acima do alvo": diferen?a vertical relevante (absoluta e/ou angular)
+        if dy >= 3.5 or (dy >= 2.0 and dy > (horiz * 0.35)) then
+            -- Prioriza cabe?a/parte superior (quanto mais acima, mais cabe?a)
+            local t = clamp((dy - 2.0) / 10.0, 0.35, 1.0)
+            return chestPos:Lerp(headPos, t)
+        end
+
+        -- Mesmo n?vel (ou levemente abaixo/acima): prioriza tronco (UpperTorso)
+        if dy > -4.0 then
+            return chestPos
+        end
+
+        -- Estou bem abaixo do alvo (alvo acima): mant?m tronco/upper para estabilidade
+        return chestPos:Lerp(headPos, 0.15)
+    end
+
+    -- Fallback: usa pitch da c?mera (comportamento anterior)
     local pitchDown = getCameraPitchDown()
-    -- Visao reta/horizontal -> peito (max hitbox). Camera aerea/top-down -> cabeca.
     return chestPos:Lerp(headPos, pitchDown)
 end
 
@@ -1140,7 +1367,7 @@ local function getPingSec()
     return 0.05
 end
 
-local function getSmoothedVelocity(p, rawVel, hum, rootPart)
+local function getSmoothedVelocity(p, rawVel, hum, rootPart, isAirborne)
     rawVel = safeVec3(rawVel, Vector3.zero)
 
     -- Fallback de direção: MoveDirection * WalkSpeed (muito útil no BF quando velocity vem zoada)
@@ -1168,7 +1395,10 @@ local function getSmoothedVelocity(p, rawVel, hum, rootPart)
     end
 
     local sample = State.VelSamples[p]
-    local alpha = clamp(tonumber(Config.VelocitySmoothing) or 0.28, 0.01, 1)
+    -- Air PvP: EMA mais responsiva no ar (0.55) para reagir a dashes/mudan?as bruscas
+    local isAir = (isAirborne == true)
+    local baseAlpha = isAir and 0.55 or (tonumber(Config.VelocitySmoothing) or 0.28)
+    local alpha = clamp(baseAlpha, 0.01, 1)
 
     -- compat com formato antigo (Vector3)
     if typeof(sample) == "Vector3" then
@@ -1254,7 +1484,47 @@ local function getSmoothedVelocity(p, rawVel, hum, rootPart)
     return predicted
 end
 
+local function getProjectileSpeedForMode(effectiveMode)
+    local mode = tostring(Config.ProjectileSpeedMode or "auto"):lower()
+    if mode == "aoe" or mode == "chao" or mode == "chão" then
+        local slotKey = tostring(effectiveMode or getActiveSlotType() or "melee"):lower()
+        local prof = getSlotProfile(slotKey)
+        local speed = (prof and tonumber(prof.projectileSpeed)) or tonumber(Config.ProjectileSpeedAutoFruit) or 1100
+        return speed, "AOE"
+    end
+    if mode == "fast" or mode == "rapido" or mode == "rápido" then
+        return tonumber(Config.ProjectileSpeedFast) or 2400, "RAPIDO"
+    elseif mode == "medium" or mode == "medio" or mode == "médio" then
+        return tonumber(Config.ProjectileSpeedMedium) or 1200, "MÉDIO"
+    elseif mode == "slow" or mode == "lento" then
+        return tonumber(Config.ProjectileSpeedSlow) or 650, "LENTO"
+    end
+
+    -- AUTO: usa velocidade padrão do perfil do slot ativo (Etapa 2)
+    local slotKey = tostring(effectiveMode or "none"):lower()
+    local prof = getSlotProfile(slotKey)
+    if prof and tonumber(prof.projectileSpeed) then
+        return tonumber(prof.projectileSpeed), "AUTO"
+    end
+
+    local speed = 1200
+    if effectiveMode == "gun" then
+        speed = tonumber(Config.ProjectileSpeedAutoGun) or 1400
+    elseif effectiveMode == "fruit" then
+        speed = tonumber(Config.ProjectileSpeedAutoFruit) or 1100
+    elseif effectiveMode == "sword" then
+        speed = tonumber(Config.ProjectileSpeedAutoSword) or 1650
+    elseif effectiveMode == "melee" then
+        speed = tonumber(Config.ProjectileSpeedAutoMelee) or 99999
+    else
+        speed = 1200
+    end
+    return speed, "AUTO"
+end
 local function predictAimPoint(p)
+    State.AoeGroundActive = false
+    State.TargetOnGround = false
+    State.TargetAirborne = false
     local e = getParts(p)
     if not e then return nil, false, huge end
 
@@ -1284,8 +1554,100 @@ local function predictAimPoint(p)
         end
     end
 
+    -- AoE/Chão (Etapa 2): detecta solo e ajusta ponto para os pés quando aplicável
+    -- Air PvP: detec??o precisa de estado a?reo
+    -- (FloorMaterial == Air OU raycast curto para baixo 8 studs n?o detectar solo)
+    local humCheck = e.hum
+    local floorIsAir = false
+    if humCheck and humCheck.Parent then
+        local okFM, fm = pcall(function() return humCheck.FloorMaterial end)
+        floorIsAir = okFM and (fm == Enum.Material.Air)
+    end
+    local rayMissGround = false
+    if e.root and e.root.Parent then
+        local rayParams = RaycastParams.new()
+        rayParams.FilterType = Enum.RaycastFilterType.Exclude
+        local excludeList = { e.char }
+        if LP.Character then table.insert(excludeList, LP.Character) end
+        rayParams.FilterDescendantsInstances = excludeList
+        rayParams.IgnoreWater = true
+        local okRay, rr = pcall(function()
+            return Workspace:Raycast(e.root.Position, Vector3.new(0, -8, 0), rayParams)
+        end)
+        rayMissGround = okRay and (rr == nil)
+    end
+    local isTargetAirborne = floorIsAir or rayMissGround
+    local targetOnGround = not isTargetAirborne
+    State.TargetOnGround = targetOnGround
+    State.TargetAirborne = isTargetAirborne
+
+    local velModeNow = tostring(Config.ProjectileSpeedMode or "auto"):lower()
+    local aoeManual = (velModeNow == "aoe" or velModeNow == "chao" or velModeNow == "ch?o")
+    local autoFruitAoe = (velModeNow == "auto" and effectiveMode == "fruit" and targetOnGround)
+    -- Air PvP: desativa completamente AoE de ch?o no ar (mesmo Fruit/VEL:AOE ativo)
+    local useAoeGround = (not isTargetAirborne) and ((aoeManual or autoFruitAoe) and targetOnGround)
+    State.AoeGroundActive = useAoeGround
+
+    if isTargetAirborne then
+        -- Air PvP: sele??o inteligente por eleva??o (acima => cabe?a/topo; mesmo n?vel => tronco)
+        local myPosAir = (State.MyHead and State.MyHead.Position)
+            or (State.MyRoot and State.MyRoot.Position)
+            or (State.Camera and State.Camera.CFrame.Position)
+        local torsoPart = (e.char and (e.char:FindFirstChild("UpperTorso") or e.char:FindFirstChild("Torso"))) or e.torso or e.root
+        local headPart = e.head
+        local chosenPart = torsoPart
+        if typeof(myPosAir) == "Vector3" and torsoPart and torsoPart.Parent then
+            local dyAir = myPosAir.Y - torsoPart.Position.Y
+            if dyAir >= 3.5 and headPart and headPart.Parent then
+                chosenPart = headPart
+            else
+                chosenPart = torsoPart
+            end
+        end
+        if chosenPart and chosenPart.Parent then
+            local okCFc, cfc = pcall(function() return chosenPart.CFrame end)
+            if okCFc and typeof(cfc) == "CFrame" then
+                aimPos = cfc.Position
+            else
+                aimPos = chosenPart.Position
+            end
+            State.LastKnownAimPos = aimPos
+            State.LastKnownAimAt = nowClock()
+            State.LastKnownAimPlayer = p
+            State.LastKnownAimDist = dist
+        end
+    elseif useAoeGround and e.root and e.root.Parent then
+        -- Mira pr?ximo aos p?s para explos?es de ch?o (Soul Guitar Z / Dark / Dough etc.) - AoE/solo
+        aimPos = e.root.Position - Vector3.new(0, 2.2, 0)
+        -- Mant?m fallback coerente com AOE ch?o (evita puxar para peito/cabe?a em i-frame/swap)
+        State.LastKnownAimPos = aimPos
+        State.LastKnownAimAt = nowClock()
+        State.LastKnownAimPlayer = p
+        State.LastKnownAimDist = dist
+    end
+
+    -- Soru (R): durante o Pulse-Snap do R, for?ar mira no centro do tronco (UpperTorso) para teleportar colado
+    if (tonumber(State.SoruSnapUntil) or 0) > nowClock() then
+        local torsoPart = (e.char and (e.char:FindFirstChild("UpperTorso") or e.char:FindFirstChild("Torso"))) or e.torso or e.root
+        if torsoPart and torsoPart.Parent then
+            local okCFs, cfs = pcall(function() return torsoPart.CFrame end)
+            if okCFs and typeof(cfs) == "CFrame" then
+                aimPos = cfs.Position
+            else
+                aimPos = torsoPart.Position
+            end
+            State.LastKnownAimPos = aimPos
+            State.LastKnownAimAt = nowClock()
+            State.LastKnownAimPlayer = p
+            State.LastKnownAimDist = dist
+        end
+        State.LastProjectileSpeedName = "SORU"
+        return aimPos, visible, dist
+    end
+
     local isMelee = (effectiveMode == "melee")
     if isMelee or (not Config.PredictionEnabled) then
+        State.LastProjectileSpeedName = aoeManual and "AOE" or "AUTO"
         return aimPos, visible, dist
     end
 
@@ -1302,18 +1664,40 @@ local function predictAimPoint(p)
     end
 
     local rawVel = e.root.AssemblyLinearVelocity or e.root.Velocity or Vector3.zero
-    local vel = getSmoothedVelocity(p, rawVel, e.hum, e.root)
+    local vel, sample = getSmoothedVelocity(p, rawVel, e.hum, e.root, isTargetAirborne)
+    local accel = (type(sample) == "table" and safeVec3(sample.accel, Vector3.zero)) or Vector3.zero
 
-    local maxY = 85
-    local vy = clamp(vel.Y, -maxY, maxY) * (1 - clamp(tonumber(Config.VerticalDamping) or 0.35, 0, 0.9))
+    -- Estado vertical / Air PvP
+    local airborne = isTargetAirborne == true
+    local vy = clamp(vel.Y, -120, 120)
+    local falling = airborne or (vy < -4)
+    if airborne then
+        -- Air PvP: damping vertical reduzido no ar (0.10)
+        local verticalDamping = 0.10
+        vy = vy * (1 - verticalDamping)
+    else
+        local verticalDamping = clamp(tonumber(Config.VerticalDamping) or 0.35, 0, 0.9)
+        vy = vy * (1 - verticalDamping)
+    end
     vel = Vector3.new(vel.X, vy, vel.Z)
+
+    -- Aceleração: manter componente útil, limitar para não explodir em dash
+    local accelY = accel.Y
+    if not falling then
+        accelY = accelY * 0.25
+    else
+        accelY = clamp(accelY, -120, 40)
+    end
+    accel = Vector3.new(clamp(accel.X, -180, 180), accelY, clamp(accel.Z, -180, 180))
 
     -- deadzone para evitar jitter quando alvo está praticamente parado
     local speed = vel.Magnitude
-    if speed < 1.2 then
+    if speed < 1.2 and accel.Magnitude < 8 then
         vel = Vector3.zero
+        accel = Vector3.zero
     elseif speed < 3.0 then
         vel = vel * 0.35
+        accel = accel * 0.35
     end
 
     local band = State.TargetBand
@@ -1321,57 +1705,81 @@ local function predictAimPoint(p)
     local leadCap  = (band == 1 and Config.LeadCapNear)  or (band == 2 and Config.LeadCapMid)  or Config.LeadCapFar
     local ping = getPingSec()
 
-    local projectileSpeed = 1200
-    if effectiveMode == "gun" then
-        projectileSpeed = 1800
-    elseif effectiveMode == "fruit" then
-        projectileSpeed = 900
-    elseif effectiveMode == "sword" then
-        projectileSpeed = 1400
-    elseif effectiveMode == "melee" then
-        projectileSpeed = 99999
+    local projectileSpeed, speedName = getProjectileSpeedForMode(effectiveMode)
+    State.LastProjectileSpeedName = speedName
+    if useAoeGround and tostring(Config.ProjectileSpeedMode or "auto"):lower() == "auto" then
+        State.LastProjectileSpeedName = "AUTO+AOE"
+    elseif aoeManual then
+        State.LastProjectileSpeedName = "AOE"
     end
 
-    -- Predição em posição de mundo (correta para silent aim/remotes/mouse.Hit)
-    local leadVel = vel
+    -- Compensação de velocidade própria (Etapa 2): reduz paralaxe em combate aéreo/cruzado
+    local myVel = Vector3.zero
+    local myRootPart = State.MyRoot
+    if myRootPart and myRootPart.Parent then
+        myVel = safeVec3(myRootPart.AssemblyLinearVelocity or myRootPart.Velocity, Vector3.zero)
+    end
+    local relVel = vel - (myVel * 0.35)
 
     local aim = aimPos
     local iters = max(1, math.floor(tonumber(Config.SolverIterations) or 6))
     for _ = 1, iters do
         local d = (aim - origin).Magnitude
-        local travel = d / projectileSpeed
+        local travel = d / math.max(projectileSpeed, 1)
         local t = (travel + (tonumber(Config.FireDelay) or 0.035) + (ping * (tonumber(Config.PingWeight) or 0.55))) * (leadMult or 1)
         t = clamp(t, 0, 1.25)
 
-        local lead = leadVel * t
+        local lead = (relVel * t) + (0.5 * accel * t * t)
         local leadMag = lead.Magnitude
         if leadMag > (leadCap or 120) and leadMag > 1e-6 then
             lead = lead.Unit * (leadCap or 120)
         end
 
         local gy = 0
-        local gComp = tonumber(Config.GravityCompensation) or 0
-        if gComp ~= 0 then
-            gy = 0.5 * gComp * t * t
+        local manualG = tonumber(Config.GravityCompensation) or 0
+        if manualG ~= 0 then
+            gy = 0.5 * manualG * t * t
+        end
+        -- Gravidade real no eixo Y a?reo (subida + queda) - Air PvP
+        if airborne then
+            local g = tonumber(workspace.Gravity) or 196.2
+            local gFactor = clamp(tonumber(Config.GravityYCompensation) or 0.45, 0, 1)
+            gy = gy - (0.5 * g * gFactor * t * t)
+        elseif falling and vel.Y < -4 then
+            local g = tonumber(workspace.Gravity) or 196.2
+            local gFactor = clamp(tonumber(Config.GravityYCompensation) or 0.45, 0, 1)
+            gy = gy - (0.5 * g * gFactor * t * t)
         end
 
         local nextAim = aimPos + lead + Vector3.new(0, gy, 0)
-        local maxVerticalOffset = 45
+        local maxVerticalOffset = (falling and 90 or 45)
+        if useAoeGround then
+            -- AOE chão: mantém ponto próximo ao solo (evita puxar para peito/cabeça)
+            maxVerticalOffset = 8
+        end
         local yOff = clamp(nextAim.Y - aimPos.Y, -maxVerticalOffset, maxVerticalOffset)
+        if useAoeGround then
+            -- não deixa subir acima do ponto de chão ancorado
+            yOff = clamp(yOff, -12, 2)
+        end
         nextAim = Vector3.new(nextAim.X, aimPos.Y + yOff, nextAim.Z)
         aim = nextAim
     end
 
-    -- Limite de deslocamento maximo da predicao (anti-dash): evita jogar mira fora em dashes curtos do Blox Fruits
+    -- Clamp dinâmico: teto baixo após teleporte/Soru recente, adaptativo por distância no resto
     local predOffset = aim - aimPos
     local predMag = predOffset.Magnitude
-    if predMag > 14 then
-        aim = aimPos + (predOffset.Unit * 14)
+    local maxOffset = clamp(dist * 0.22, 16, 55)
+    local teleportAt = (type(sample) == "table" and tonumber(sample.teleportAt)) or 0
+    if teleportAt > 0 and (nowClock() - teleportAt) <= 0.15 then
+        maxOffset = math.min(maxOffset, 12)
+    end
+    if predMag > maxOffset and predMag > 1e-6 then
+        aim = aimPos + (predOffset.Unit * maxOffset)
     end
 
     return aim, visible, dist
 end
-
 local function smoothAimPoint(newPos, dt)
     if not newPos then
         State.SmoothedAimPoint = nil
@@ -1429,6 +1837,158 @@ local function isInSafeZone(p)
     return ok and res == true
 end
 
+local function hasForceField(p)
+    local e = getParts(p)
+    local char = e and e.char
+    if not (char and char.Parent) then return false end
+    local ok, ff = pcall(function()
+        return char:FindFirstChildOfClass("ForceField") ~= nil
+    end)
+    return ok and ff == true
+end
+
+local function getTargetStateFlags(p)
+    local flags = {
+        stunned = false,
+        ragdoll = false,
+        lowHp = false,
+        forceField = false,
+        hpPct = 1,
+    }
+    local e = getParts(p)
+    if not e then return flags end
+
+    local hum = e.hum
+    if hum and hum.Parent then
+        local okHp, hp = pcall(function() return hum.Health end)
+        local okMax, maxHp = pcall(function() return hum.MaxHealth end)
+        if okHp and okMax and type(hp) == "number" and type(maxHp) == "number" and maxHp > 0 then
+            flags.hpPct = clamp(hp / maxHp, 0, 1)
+            flags.lowHp = flags.hpPct <= 0.35
+        end
+
+        local okPS, ps = pcall(function() return hum.PlatformStand end)
+        if okPS and ps == true then
+            flags.stunned = true
+            flags.ragdoll = true
+        end
+
+        local okState, st = pcall(function() return hum:GetState() end)
+        if okState and st then
+            if st == Enum.HumanoidStateType.Physics
+                or st == Enum.HumanoidStateType.Ragdoll
+                or st == Enum.HumanoidStateType.FallingDown
+                or st == Enum.HumanoidStateType.PlatformStanding then
+                flags.stunned = true
+                flags.ragdoll = true
+            end
+        end
+    elseif type(e.lastHealthPct) == "number" then
+        flags.hpPct = clamp(e.lastHealthPct, 0, 1)
+        flags.lowHp = flags.hpPct <= 0.35
+    end
+
+    local char = e.char
+    if char and char.Parent then
+        local okFF, ff = pcall(function() return char:FindFirstChildOfClass("ForceField") ~= nil end)
+        if okFF and ff == true then flags.forceField = true end
+
+        local okStunAttr, stunAttr = pcall(function()
+            return char:GetAttribute("Stun") == true
+                or char:GetAttribute("Stunned") == true
+                or char:GetAttribute("ComboStun") == true
+                or char:GetAttribute("Ragdoll") == true
+        end)
+        if okStunAttr and stunAttr == true then
+            flags.stunned = true
+        end
+    end
+
+    return flags
+end
+
+local function doTriggerClick()
+    -- Feature-detected (executor dependent). Falha silenciosa se não suportado.
+    local did = false
+    if type(mouse1click) == "function" then
+        local ok = pcall(mouse1click)
+        did = ok
+    elseif type(mouse1press) == "function" and type(mouse1release) == "function" then
+        local ok1 = pcall(mouse1press)
+        local ok2 = pcall(mouse1release)
+        did = ok1 or ok2
+    end
+
+    if (not did) and type(VirtualInputManager) ~= "nil" and VirtualInputManager and type(VirtualInputManager.SendMouseButtonEvent) == "function" then
+        local ok = pcall(function()
+            local pos = getRawMouseLocation() or Vector2.new(0, 0)
+            VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 0)
+            VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 0)
+        end)
+        did = ok
+    end
+
+    return did
+end
+
+local function processTriggerM1()
+    if not (Config.Enabled and Config.TriggerEnabled) then return end
+    if State.Stopped then return end
+    if not State.Locked or not (State.AimPointRawPredicted or State.AimPoint) then return end
+    if Config.TriggerRequireOnScreen ~= false and State.AimScreenInFront ~= true then return end
+
+    local target = State.Locked
+    if not isAllowed(target) or not isAlive(target) then return end
+    if Config.TriggerIgnoreSafeZone ~= false and isInSafeZone(target) then return end
+
+    local flags = getTargetStateFlags(target)
+    if Config.TriggerIgnoreForceField ~= false and flags.forceField then return end
+
+    -- Regra r?gida: nunca Auto-M1 em Fruta (evita travar anima??o). S? melee/sword/gun.
+    local slotType = tostring(getActiveSlotType() or "none"):lower()
+    if slotType == "fruit" or slotType == "none" then return end
+    if not (slotType == "melee" or slotType == "sword" or slotType == "gun") then return end
+
+    -- Apenas colado (dist?ncia 3D <= 28 studs) para dano extra limpo (ex.: ap?s Soru R)
+    local myRoot = State.MyRoot
+    local e = getParts(target)
+    local tPos = nil
+    if e and e.root and e.root.Parent then
+        tPos = e.root.Position
+    elseif typeof(State.LastKnownAimPos) == "Vector3" and State.LastKnownAimPlayer == target then
+        tPos = State.LastKnownAimPos
+    end
+    local dist3D = tonumber(State.TargetDist) or math.huge
+    if myRoot and myRoot.Parent and typeof(tPos) == "Vector3" then
+        local d = (tPos - myRoot.Position).Magnitude
+        if type(d) == "number" and d == d then
+            dist3D = d
+        end
+    end
+    if dist3D > 28 then return end
+
+    local now = nowClock()
+    local cd = tonumber(Config.TriggerCooldown) or 0.08
+    if (now - (tonumber(State.LastTriggerAt) or 0)) < cd then return end
+
+    -- Dist?ncia do cursor real at? o ponto de mira projetado (alvo) na tela
+    local mousePos = getRawMouseLocation()
+    local aimScreen = State.AimScreenPos
+    if typeof(mousePos) ~= "Vector2" or typeof(aimScreen) ~= "Vector2" then return end
+
+    local dx = mousePos.X - aimScreen.X
+    local dy = mousePos.Y - aimScreen.Y
+    local pixelDist = sqrt(dx * dx + dy * dy)
+    local maxPx = tonumber(Config.TriggerMaxPixelRadius) or 14
+    if pixelDist > maxPx then return end
+
+    State.LastTriggerAt = now
+    doTriggerClick()
+end
+
+local function shouldAimbot()
+    return Config.Enabled and Config.SilentAimEnabled and State.Locked ~= nil and (State.AimPointRawPredicted or State.AimPoint) ~= nil
+end
 local function scoreTarget(p, isCurrent)
     if not p or p == LP then return nil, "self" end
     if not isAllowed(p) then return nil, "not_allowed" end
@@ -1463,7 +2023,7 @@ local function scoreTarget(p, isCurrent)
     end
 
     local dist = (rootPos - myRoot.Position).Magnitude
-    local maxDist = isCurrent and (Config.StickyRange or 9000) or (Config.SelectionRadius or 3500)
+    local maxDist = isCurrent and (Config.StickyRange or 1200) or (Config.SelectionRadius or 1200)
     if dist > maxDist then return nil, "out_of_range" end
 
     local mode = tostring(Config.AimAcquireMode or "hybrid")
@@ -1474,14 +2034,38 @@ local function scoreTarget(p, isCurrent)
     -- Alinhamento 3D real da camera (estavel em camera aerea; 2D pode comprimir no top-down)
     local lookDot, lookOff = getCameraLookAlignment(aimPos)
 
-    -- Foco frontal estrito: atras da camera (Z<=0) OU fora do cone frontal (offscreen) => drop imediato, sem grace.
-    -- Grace de TargetLostGrace/StickySightGrace so vale para I-frame/obstrucao enquanto o alvo permanece a frente.
-    if frontOnly and ((not inFront) or (not onScreen)) then
+    -- Foco frontal estrito: aplica SOMENTE para adquirir NOVO alvo (not isCurrent).
+    -- Alvo j? travado (isCurrent/manual) N?O ? dropado por sair da tela/atr?s da c?mera:
+    -- mant?m a trava enquanto vivo/vulner?vel e dentro do StickyRange, e deixa o Camera Assist girar de volta.
+    if (not isCurrent) and frontOnly and ((not inFront) or (not onScreen)) then
         return nil, (not inFront) and "behind_camera" or "offscreen"
     end
-    -- Seguranca extra por angulo 3D (evita falso frontal por projecao estranha)
-    if frontOnly and lookDot <= 0 then
+    -- Seguran?a extra por ?ngulo 3D (evita falso frontal por proje??o estranha) - s? para alvo novo
+    if (not isCurrent) and frontOnly and lookDot <= 0 then
         return nil, "lookdot_behind"
+    end
+
+    -- FOV Cir?rgico (aquisi??o autom?tica): restringe candidatos novos ao raio do FOV a partir do centro da tela.
+    -- Manual lock (isCurrent/manual) e fluxos manuais (G/lista) n?o passam por aqui como candidato novo.
+    if (not isCurrent) and (Config.FovEnabled ~= false) then
+        local fovR = tonumber(Config.FovRadius) or 240
+        if fovR > 0 then
+            local cam = State.Camera or Workspace.CurrentCamera
+            if cam and typeof(aimPos) == "Vector3" then
+                local v3, inView = cam:WorldToViewportPoint(aimPos)
+                if typeof(v3) == "Vector3" then
+                    local vs = cam.ViewportSize
+                    local center = Vector2.new((vs.X or 0) * 0.5, (vs.Y or 0) * 0.5)
+                    local cdx = v3.X - center.X
+                    local cdy = v3.Y - center.Y
+                    local centerDist = (cdx * cdx + cdy * cdy) ^ 0.5
+                    local onScreenCenter = inView and (v3.Z > 0)
+                    if (not onScreenCenter) or (centerDist > fovR) then
+                        return nil, "outside_fov_radius"
+                    end
+                end
+            end
+        end
     end
 
     local fovOk = true
@@ -1503,7 +2087,7 @@ local function scoreTarget(p, isCurrent)
             elseif mode == "hybrid" then
                 if allowAcquireOffscreen then
                     fovOk = false
-                    local distGate = (Config.SelectionRadius or 3500) * (inFront and 0.90 or 0.75)
+                    local distGate = (Config.SelectionRadius or 1200) * (inFront and 0.90 or 0.75)
                     if dist > distGate then return nil, "out_of_fov_gate" end
                 else
                     return nil
@@ -1512,7 +2096,7 @@ local function scoreTarget(p, isCurrent)
                 if allowAcquireOffscreen and (inFront == false) then
                     -- atras da camera em crosshair: so aceita se estiver bem perto (fallback de seguranca)
                     fovOk = false
-                    local distGate = (Config.SelectionRadius or 3500) * 0.35
+                    local distGate = (Config.SelectionRadius or 1200) * 0.35
                     if dist > distGate then return nil end
                 else
                     return nil
@@ -1553,7 +2137,7 @@ local function scoreTarget(p, isCurrent)
         end
     end
 
-    local distNorm = clamp(dist / max((Config.SelectionRadius or 3500), 1), 0, 3.0)
+    local distNorm = clamp(dist / max((Config.SelectionRadius or 1200), 1), 0, 3.0)
     local fovNorm = clamp(screenDist / max((Config.MaxAcquireFOV or 420), 1), 0, 6.0)
     local hp = 1
     local hum = e.hum
@@ -1562,6 +2146,7 @@ local function scoreTarget(p, isCurrent)
     elseif type(e.lastHealthPct) == "number" then
         hp = clamp(e.lastHealthPct, 0, 1)
     end
+    local tFlags = flags or getTargetStateFlags(p)
 
     local preferCrosshair = tonumber(Config.PreferCrosshair) or 0.52
     local preferDistance = tonumber(Config.PreferDistance) or 0.30
@@ -1629,15 +2214,34 @@ local function scoreTarget(p, isCurrent)
         (lookNorm * preferLook) +
         offscreenPenalty
 
+    -- Bônus inteligente (Smart): prioriza alvo frágil/stunado para finalizar
+    if (Config.TargetPriority == "smart" or tostring(Config.PriorityMode):lower() == "smart") then
+        if tFlags and tFlags.lowHp then
+            score = score - 0.18
+        end
+        if tFlags and tFlags.stunned then
+            score = score - 0.14
+        end
+    end
+
     if isCurrent and (not visible) then
         score = score + 0.12
     end
 
-    -- Safe Zone: ignorar em troca automatica/ciclo (lock manual explicito ainda permitido)
+    -- Safe Zone: ignorar em troca automática/ciclo (lock manual explícito ainda permitido)
     if isInSafeZone(p) then
         local manualCurrent = (isCurrent and State.ManualLock == p)
         if not manualCurrent then
             return nil, "safe_zone"
+        end
+    end
+
+    -- ForceField (spawn protection): ignorar em seleção automática/ciclo; manual explícito ainda permitido
+    local flags = getTargetStateFlags(p)
+    if flags.forceField then
+        local manualCurrent = (isCurrent and State.ManualLock == p)
+        if not manualCurrent then
+            return nil, "force_field"
         end
     end
 
@@ -1675,9 +2279,7 @@ local function setCurrentTarget(info)
         State.TargetOnScreen = false
         State.TargetInFront = false
         State.TargetIsOffscreen = true
-        State.AimPoint = nil
-        State.SmoothedAimPoint = nil
-        State.LastAimPointAt = 0
+        resetTargetRuntimeState({ clearAim = true })
         if prev ~= nil then
             State.LastVisibleAt = 0
             State.LastValidAt = 0
@@ -1697,6 +2299,14 @@ local function setCurrentTarget(info)
         State.SmoothedAimPoint = nil
         State.LastKnownAimPos = nil
         State.LastKnownAimAt = 0
+        -- Reset runtime por troca de alvo (evita vazar snap/AOE/invuln do alvo anterior)
+        State.SkillSnapFrames = 0
+        State.SkillSnapAt = 0
+        State.AoeGroundActive = false
+        State.TargetOnGround = false
+        State.TargetAirborne = false
+        State.TargetInvulnerable = false
+        State.TargetInvulnReason = nil
     end
 
     State.TargetDist = info.dist or huge
@@ -1757,7 +2367,7 @@ local function selectTarget()
                 local rootPos = (e and e.root and e.root.Parent and e.root.Position) or getLastKnownRootPos(State.ManualLock) or State.LastKnownAimPos
                 if typeof(rootPos) == "Vector3" then
                     local dist = (rootPos - myRoot.Position).Magnitude
-                    local maxDist = (tonumber(Config.StickyRange) or 9000) * 1.8
+                    local maxDist = (tonumber(Config.StickyRange) or 1200) * 1.8
                     if dist <= maxDist then
                         local aimPos, visible = getVisibleAimPosition(State.ManualLock)
                         if not aimPos then
@@ -1777,13 +2387,11 @@ local function selectTarget()
                         local screenDist, onScreen, inFront = getScreenDist(aimPos)
                         local frontOnly = (Config.FrontOnly ~= false)
                         local frontOk = (not frontOnly) or (inFront and onScreen)
-                        if not frontOk then
-                            -- FrontOnly estrito: nao mira atras/fora da tela, mas preserva o LOCK manual explicito.
-                            -- (evita descartar o alvo selecionado na lista; ao voltar a camera, reengaja)
-                            setCurrentTarget(nil)
-                            return
-                        end
-                        if visible or ((now - (State.LastVisibleAt or 0)) <= grace) or ((now - (tonumber(State.LastValidAt) or 0)) <= grace) then
+                        -- Alvo j? travado (ManualLock expl?cito): N?O dropar por sair da tela/atr?s da c?mera.
+                        -- Mant?m trava enquanto vivo e dentro do StickyRange; Camera Assist gira de volta.
+                        local inGraceWindow = visible or ((now - (State.LastVisibleAt or 0)) <= grace) or ((now - (tonumber(State.LastValidAt) or 0)) <= grace)
+                        local keepManual = inGraceWindow or (not frontOk) or (not onScreen)
+                        if keepManual then
                             local hpPct = 1
                             if e and e.hum and e.hum.Parent and e.hum.MaxHealth > 0 then
                                 hpPct = clamp(e.hum.Health / e.hum.MaxHealth, 0, 1)
@@ -1925,8 +2533,8 @@ local function selectTarget()
         return
     end
 
-    -- Persistencia: mantem alvo atual durante I-frame/teleporte/swap mesmo sem score valido neste frame
-    -- (somente se o alvo continuar no cone frontal quando FrontOnly estiver ativo)
+    -- Persist?ncia: mant?m alvo atual durante I-frame/teleporte/swap mesmo sem score v?lido neste frame.
+    -- N?o solta por sair da tela/atr?s da c?mera (alvo j? travado): mant?m enquanto vivo e dentro do StickyRange.
     if currentMissingTemporary and State.Locked and State.Locked.Parent then
         local e = getParts(State.Locked)
         local fallbackPos = getDynamicAimPoint(e)
@@ -1938,7 +2546,7 @@ local function selectTarget()
                 local approxHead = last + Vector3.new(0, 2.2 + base, 0)
                 fallbackPos = approxChest:Lerp(approxHead, getCameraPitchDown())
             else
-                fallbackPos = State.LastKnownAimPos -- ja deve estar no ponto de mira (com offset)
+                fallbackPos = State.LastKnownAimPos -- j? deve estar no ponto de mira (com offset)
             end
         end
 
@@ -1949,22 +2557,21 @@ local function selectTarget()
             screenDist, onScreen, inFront = getScreenDist(fallbackPos)
         end
 
-        local frontOnly = (Config.FrontOnly ~= false)
-        local frontOk = (not frontOnly) or (inFront and onScreen)
-        if frontOk then
-            local hpPct = 1
-            if e and e.hum and e.hum.Parent and e.hum.MaxHealth > 0 then
-                hpPct = clamp(e.hum.Health / e.hum.MaxHealth, 0, 1)
-            elseif typeof(e and e.lastHealthPct) == "number" then
-                hpPct = clamp(e.lastHealthPct, 0, 1)
-            elseif State.LastKnownAimPlayer == State.Locked then
-                hpPct = tonumber(State.LastKnownAimHealthPct) or hpPct
-            end
-            local dist = tonumber(State.LastKnownAimDist) or State.TargetDist or huge
-            if typeof(fallbackPos) == "Vector3" and State.MyRoot then
-                dist = (fallbackPos - State.MyRoot.Position).Magnitude
-            end
+        local hpPct = 1
+        if e and e.hum and e.hum.Parent and e.hum.MaxHealth > 0 then
+            hpPct = clamp(e.hum.Health / e.hum.MaxHealth, 0, 1)
+        elseif typeof(e and e.lastHealthPct) == "number" then
+            hpPct = clamp(e.lastHealthPct, 0, 1)
+        elseif State.LastKnownAimPlayer == State.Locked then
+            hpPct = tonumber(State.LastKnownAimHealthPct) or hpPct
+        end
+        local dist = tonumber(State.LastKnownAimDist) or State.TargetDist or huge
+        if typeof(fallbackPos) == "Vector3" and State.MyRoot then
+            dist = (fallbackPos - State.MyRoot.Position).Magnitude
+        end
 
+        local maxDist = (tonumber(Config.StickyRange) or 1200) * 1.5
+        if dist <= maxDist then
             setCurrentTarget({
                 player = State.Locked,
                 score = -0.5,
@@ -1979,7 +2586,7 @@ local function selectTarget()
             })
             return
         end
-        -- Alvo saiu do cone frontal: solta lock e cai para selecao normal (permite troca imediata)
+        -- Fora do alcance (StickyRange): solta lock e cai para sele??o normal
     end
     if bestInfo then
         State.LastValidAt = now
@@ -1996,6 +2603,8 @@ end
 local function getHighlightColor()
     local c = Config.HighlightColor
     if typeof(c) == "Color3" then return c end
+    local prof = getSlotProfile(getActiveSlotType())
+    if prof and typeof(prof.color) == "Color3" then return prof.color end
     return Color3.fromRGB(255, 45, 55)
 end
 
@@ -2008,11 +2617,68 @@ local function clearHighlight()
     State.HighlightedChar = nil
 end
 
+local function resetTargetRuntimeState(opts)
+    opts = opts or {}
+    State.SkillSnapFrames = 0
+    State.SkillSnapAt = 0
+    State.PulseSnapFrames = 0
+    State.SkillSnapUntil = 0
+    State.SoruSnapUntil = 0
+    State.AoeGroundActive = false
+    State.TargetOnGround = false
+    State.TargetAirborne = false
+    State.TargetInvulnerable = false
+    State.TargetInvulnReason = nil
+    State.ManualMouseDeltaX = 0
+    State.ManualMouseDeltaY = 0
+    State.CameraAssistResumeAt = 0
+    if opts.clearAim then
+        State.AimPoint = nil
+        State.AimPointRawPredicted = nil
+        State.AimPointVisual = nil
+        State.SmoothedAimPoint = nil
+        State.LastAimPointAt = 0
+        State.SubPixelX = 0
+        State.SubPixelY = 0
+        State.LastFollowCamCFrame = nil
+        State.CamRotCompX = 0
+        State.CamRotCompY = 0
+    end
+    if opts.clearAim or opts.clearKnownAim then
+        State.LastKnownAimPos = nil
+        State.LastKnownAimAt = 0
+        State.LastKnownAimPlayer = nil
+        State.LastKnownAimDist = huge
+        State.LastKnownAimVisible = false
+        State.LastKnownAimHealthPct = 1
+    end
+    if opts.clearLock then
+        State.Locked = nil
+        State.ManualLock = nil
+    end
+end
+
 local function updateHighlight()
     local p = State.Locked
     local e = p and getParts(p)
     local char = e and e.char
-    local c = getHighlightColor()
+
+    local invuln = false
+    local invulnReason = nil
+    if p and Config.Enabled then
+        if isInSafeZone(p) then
+            invuln = true
+            invulnReason = "SafeZone"
+        elseif hasForceField(p) then
+            invuln = true
+            invulnReason = "ForceField"
+        end
+    end
+    State.TargetInvulnerable = invuln
+    State.TargetInvulnReason = invulnReason
+
+    local slotColor = getHighlightColor()
+    local c = invuln and Color3.fromRGB(160, 160, 160) or slotColor
 
     if (not Config.Enabled) or (not p) then
         clearHighlight()
@@ -2063,6 +2729,7 @@ local function updateHighlight()
     end
 end
 -- ============================ SILENT AIM HOOKS ============================
+
 local function getHookContext()
     local p = State.Locked
     if not p then return nil end
@@ -2072,7 +2739,7 @@ local function getHookContext()
     local rootPos = (e.root and e.root.Parent and e.root.Position) or getLastKnownRootPos(p)
     if not rootPos then return nil end
 
-    local aim = State.AimPoint
+    local aim = State.AimPointRawPredicted or State.AimPoint
     if not aim then
         -- fallback: usa última posição conhecida para manter hooks ativos durante I-frame
         if State.LastKnownAimPlayer == p and typeof(State.LastKnownAimPos) == "Vector3" then
@@ -2551,7 +3218,7 @@ local function redirectDirection(origin, direction, ctx)
 end
 
 local function resolveAimPoint3D()
-    local aim = State.AimPoint
+    local aim = State.AimPointRawPredicted or State.AimPoint
     if typeof(aim) == "Vector3" then return aim end
     local p = State.Locked
     if p and State.LastKnownAimPlayer == p and typeof(State.LastKnownAimPos) == "Vector3" then
@@ -2584,7 +3251,7 @@ local function hookNamecall(self, ...)
 
     local args = table.pack(...)
 
-    local hasAim = (typeof(State.AimPoint) == "Vector3") or (resolveAimPoint3D() ~= nil)
+    local hasAim = (typeof(State.AimPointRawPredicted) == "Vector3") or (typeof(State.AimPoint) == "Vector3") or (resolveAimPoint3D() ~= nil)
 
     if (not Config.Enabled)
         or (not Config.SilentAimEnabled)
@@ -2594,6 +3261,26 @@ local function hookNamecall(self, ...)
         or State.InHook
     then
         return oldNamecall(self, table.unpack(args, 1, args.n))
+    end
+
+    -- Camada Interna (hook redirect): ScreenPointToRay / ViewportPointToRay -> ray no AimPoint 3D
+    if method == "ScreenPointToRay" or method == "ViewportPointToRay" then
+        local camObj = self
+        local aim = resolveAimPoint3D()
+        if camObj and aim and typeof(aim) == "Vector3" then
+            local okRay, outRay = pcall(function()
+                local origin = camObj.CFrame.Position
+                local dir = (aim - origin)
+                if dir.Magnitude < 1e-4 then
+                    dir = camObj.CFrame.LookVector
+                end
+                if dir.Magnitude < 1e-4 then dir = Vector3.new(0, 0, -1) end
+                return Ray.new(origin, dir.Unit)
+            end)
+            if okRay and typeof(outRay) == "Ray" then
+                return outRay
+            end
+        end
     end
 
     local ctx = nil
@@ -2685,8 +3372,15 @@ local function hookIndex(self, key)
                     return Ray.new(origin, dir.Unit)
                 end
             elseif key == "X" or key == "Y" then
-                -- Não forjamos X/Y por padrão (evita quebrar UI); o alvo 3D já é garantido por Hit/UnitRay/remotes.
-                -- (mousemoverel é tratado separadamente no follow, quando suportado)
+                -- Spoof X/Y (viewport space) quando temos aim 2D v?lido (ajuda scripts que leem mouse.X/Y)
+                local sp = State.AimScreenPos
+                if typeof(sp) == "Vector2" and State.AimScreenInFront == true then
+                    local inset = getGuiInsetVec()
+                    local vx = sp.X - inset.X
+                    local vy = sp.Y - inset.Y
+                    if key == "X" then return vx end
+                    return vy
+                end
             end
         end
     end
@@ -2694,38 +3388,112 @@ local function hookIndex(self, key)
     return oldIndex(self, key)
 end
 
--- ============================ CAMERA LOCK ============================
-local function applyCameraLock(dt)
-    if not Config.CameraLockEnabled then return end
-    if not State.AimPoint then return end
-    local cam = State.Camera
-    if not cam then return end
+-- ============================ CAMERA LOCK / SOFT CAMERA ASSIST ============================
+local function getCameraLockMode()
+    local m = tostring(Config.CameraLockMode or ""):lower()
+    if m == "off" or m == "assist" or m == "lock" then return m end
+    -- compat legado
+    if Config.CameraLockEnabled == true then return "lock" end
+    return "assist"
+end
 
-    -- Independencia da camera: nao brigar com rotacao manual (M2 / LockCurrentPosition)
-    if Config.PauseAimbotOnRMB ~= false then
-        local okRmb, rmbDown = pcall(function()
-            return UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
-        end)
-        if okRmb and rmbDown then return end
-        local lockedByCam = false
-        pcall(function()
-            lockedByCam = (UIS.MouseBehavior == Enum.MouseBehavior.LockCurrentPosition)
-        end)
-        if lockedByCam then return end
+local function applyCameraLock(dt)
+    local mode = getCameraLockMode()
+    if mode == "off" then return false end
+
+    local aimPoint = State.AimPointRawPredicted or State.AimPoint
+    if not aimPoint then return false end
+    local cam = State.Camera
+    if not cam then return false end
+
+    local now = nowClock()
+    local dtClamped = clamp(tonumber(dt) or (1 / 60), 0.001, 0.1)
+
+    -- Prioridade total ao jogador (M2 / setas): pausa instant?nea e retoma 0.1s ap?s soltar
+    local userControlling = false
+    -- M2 NÃO pausa/override quando aimbot está ON (lock out M2 interference).
+    -- Rotação por M2 só é livre quando aimbot está OFF (LALT) — e neste estado onStep já não chama assist.
+    local leftDown, rightDown = false, false
+    pcall(function() leftDown = UIS:IsKeyDown(Enum.KeyCode.Left) end)
+    pcall(function() rightDown = UIS:IsKeyDown(Enum.KeyCode.Right) end)
+    if leftDown or rightDown then userControlling = true end
+
+    if userControlling then
+        State.CameraAssistResumeAt = now + 0.1
+        return false
+    end
+    if (tonumber(State.CameraAssistResumeAt) or 0) > now then
+        return false
     end
 
     local pos = cam.CFrame.Position
-    local cur = cam.CFrame.LookVector
-    local goal = (State.AimPoint - pos)
-    if goal.Magnitude < 1e-4 then return end
+    local goal = (aimPoint - pos)
+    if goal.Magnitude < 1e-4 then return false end
     local want = goal.Unit
 
+    if mode == "assist" then
+        -- Camada Externa (Círculo): framing adaptativo (Vitruvian) por distância/elevação.
+        local vs = cam.ViewportSize or Vector2.new(1280, 720)
+        local center = Vector2.new(vs.X * 0.5, vs.Y * 0.5)
+        local fovR = tonumber(Config.FovRadius) or 240
+        if fovR < 30 then fovR = 240 end
+
+        local dist3D = tonumber(State.TargetDist) or ((State.MyRoot and (aimPoint - State.MyRoot.Position).Magnitude) or 9999)
+        local myY = (State.MyRoot and State.MyRoot.Position.Y) or (pos.Y)
+        local elevY = (aimPoint.Y - myY)
+        local highElevation = elevY > 25
+        local closeOrMid = dist3D < 120
+        local tightFraming = closeOrMid or highElevation
+
+        local comfortRatio = tightFraming and 0.45 or 0.70
+        local comfortR = fovR * comfortRatio
+
+        local vp = cam:WorldToViewportPoint(aimPoint)
+        local inFront = (typeof(vp) == "Vector3") and (vp.Z > 0)
+        local onScreen = inFront and (vp.X >= 0 and vp.X <= vs.X and vp.Y >= 0 and vp.Y <= vs.Y)
+        local distPx = math.huge
+        if inFront then
+            local screenPos = Vector2.new(vp.X, vp.Y)
+            local dx = screenPos.X - center.X
+            local dy = screenPos.Y - center.Y
+            distPx = sqrt(dx * dx + dy * dy)
+            if onScreen and distPx <= comfortR then
+                return false -- dentro da zona de conforto: zero tremor
+            end
+        end
+
+        -- Close/Mid (<120) ou High Elevation: 45% + alpha 16 (framing apertado, upper-center sweet spot)
+        -- Long Range (>=120): 70% (panorâmico estável). Alpha 16 para retorno suave/responsivo.
+        local cur = cam.CFrame.LookVector
+        local alpha = 1 - math.exp(-16 * dtClamped)
+        alpha = clamp(alpha, 0, 1)
+
+        local lookTarget = aimPoint
+        if tightFraming then
+            -- upper-center sweet spot: mira ligeiramente abaixo do alvo => alvo fica mais alto na tela
+            local distToAim = (aimPoint - pos).Magnitude
+            local upBias = clamp(distToAim * 0.05, 1.0, 5.5)
+            lookTarget = aimPoint - Vector3.new(0, upBias, 0)
+        end
+
+        local goal2 = (lookTarget - pos)
+        if goal2.Magnitude < 1e-4 then goal2 = goal end
+        local want2 = goal2.Unit
+        local newLook = cur:Lerp(want2, alpha)
+        if newLook.Magnitude < 1e-4 then newLook = want2 end
+        cam.CFrame = CFrame.lookAt(pos, pos + newLook.Unit)
+        State.Camera = cam
+        return true
+    end
+
+    -- mode == "lock" (hard lock legado)
+    local cur = cam.CFrame.LookVector
     local dot = clamp(cur:Dot(want), -1, 1)
     local errDeg = DEG(math.acos(dot))
 
     if errDeg <= (tonumber(Config.LockDeadzoneDeg) or 0.015) then
         cam.CFrame = CFrame.lookAt(pos, pos + want)
-        return
+        return true
     end
 
     local rate = (State.TargetBand == 1 and Config.RateNear) or (State.TargetBand == 2 and Config.RateMid) or Config.RateFar
@@ -2751,6 +3519,38 @@ local function applyCameraLock(dt)
     local newLook = cur:Lerp(want, alpha)
     if newLook.Magnitude < 1e-4 then newLook = want end
     cam.CFrame = CFrame.lookAt(pos, pos + newLook.Unit)
+    State.Camera = cam
+    return true
+end
+
+local function applyArrowCameraTurnBoost(dt)
+    if not Config.Enabled then return false end
+    local camMode = getCameraLockMode()
+    if camMode == "lock" then return false end
+    local cam = Workspace.CurrentCamera or State.Camera
+    if not cam then return false end
+    if UIS:GetFocusedTextBox() then return false end
+
+    local leftDown = false
+    local rightDown = false
+    pcall(function() leftDown = UIS:IsKeyDown(Enum.KeyCode.Left) end)
+    pcall(function() rightDown = UIS:IsKeyDown(Enum.KeyCode.Right) end)
+    if leftDown == rightDown then return false end -- nenhum ou ambos
+
+    local boost = tonumber(Config.ArrowCameraTurnBoost) or 1.35
+    if boost <= 1.001 then return false end
+
+    -- Giro horizontal extra suave (apenas yaw, eixo Y global), proporcional ao dt
+    local baseTurnSpeed = math.rad(165) -- base de giro para setas
+    local extra = (boost - 1) * baseTurnSpeed * clamp(tonumber(dt) or (1 / 60), 0, 0.1)
+    if extra <= 0 then return false end
+
+    local dir = rightDown and 1 or -1
+    local pos = cam.CFrame.Position
+    local yaw = CFrame.Angles(0, -dir * extra, 0)
+    cam.CFrame = CFrame.new(pos) * (yaw * (cam.CFrame - pos))
+    State.Camera = cam
+    return true
 end
 -- ============================ CURSOR / MOUSE FOLLOW ============================
 local function setCursorHidden(hidden)
@@ -2762,7 +3562,7 @@ local function setCursorHidden(hidden)
     end)
 end
 
-local function getMouseMoveRel()
+local function resolveMouseMoveRel()
     local env = (type(getgenv) == "function" and getgenv()) or nil
     local named = {
         {name = "mousemoverel", fn = type(mousemoverel) == "function" and mousemoverel or nil},
@@ -2795,7 +3595,7 @@ local function getMouseMoveRel()
     return nil
 end
 
-local function getMouseMoveAbs()
+local function resolveMouseMoveAbs()
     local env = (type(getgenv) == "function" and getgenv()) or nil
     local named = {
         {name = "mousemoveabs", fn = type(mousemoveabs) == "function" and mousemoveabs or nil},
@@ -2820,67 +3620,39 @@ local function getMouseMoveAbs()
     return nil
 end
 
-local function getViewportAimDelta(worldPos, mousePosViewport)
-    local cam = State.Camera
-    if not cam then return nil, nil, false, false end
-    if typeof(worldPos) ~= "Vector3" then return nil, nil, false, false end
-
-    local v3, onScreen = cam:WorldToViewportPoint(worldPos)
-
-    local mousePos = mousePosViewport
-    if typeof(mousePos) ~= "Vector2" then
-        mousePos = getMousePos()
+local function refreshMouseMoveCache(force)
+    if (not force) and State.MouseMoveFnsCached then
+        return State.MouseMoveRelFn, State.MouseMoveAbsFn
     end
-    if typeof(mousePos) ~= "Vector2" then
-        return nil, nil, false, false
-    end
-
-    local viewport = cam.ViewportSize
-    local cx = viewport.X * 0.5
-    local cy = viewport.Y * 0.5
-
-    local tx, ty
-
-    if v3.Z > 0 then
-        -- Na frente da camera: usa projecao real (mesmo off-screen/FOV)
-        tx, ty = v3.X, v3.Y
-        local dx = tx - mousePos.X
-        local dy = ty - mousePos.Y
-        return dx, dy, onScreen == true, true
-    end
-
-    -- Atras da camera (Z negativo): projecao invertida.
-    -- Espelha em torno do centro para obter direcao correta na tela.
-    local dxFromCenter = v3.X - cx
-    local dyFromCenter = v3.Y - cy
-    dxFromCenter = -dxFromCenter
-    dyFromCenter = -dyFromCenter
-
-    -- Se ficar exatamente no centro (raro), empurra para cima para girar
-    if math.abs(dxFromCenter) < 0.001 and math.abs(dyFromCenter) < 0.001 then
-        dyFromCenter = -1
-    end
-
-    local mag = math.sqrt(dxFromCenter * dxFromCenter + dyFromCenter * dyFromCenter)
-    if mag < 0.001 then mag = 1 end
-
-    -- Mira na borda da tela na direcao correta (forca rotacao/seguimento 360)
-    local nx = dxFromCenter / mag
-    local ny = dyFromCenter / mag
-    local edgePadding = 24
-    local maxX = math.max(40, (viewport.X * 0.5) - edgePadding)
-    local maxY = math.max(40, (viewport.Y * 0.5) - edgePadding)
-    local absNx = math.max(math.abs(nx), 0.001)
-    local absNy = math.max(math.abs(ny), 0.001)
-    local scale = math.min(maxX / absNx, maxY / absNy)
-
-    tx = cx + (nx * scale)
-    ty = cy + (ny * scale)
-
-    local dx = tx - mousePos.X
-    local dy = ty - mousePos.Y
-    return dx, dy, false, false
+    State.MouseMoveRelFn = resolveMouseMoveRel()
+    State.MouseMoveAbsFn = resolveMouseMoveAbs()
+    State.MouseMoveFnsCached = true
+    State.MouseMoveRelAvailable = (type(State.MouseMoveRelFn) == "function")
+    State.MouseMoveAbsAvailable = (type(State.MouseMoveAbsFn) == "function")
+    return State.MouseMoveRelFn, State.MouseMoveAbsFn
 end
+
+local function getMouseMoveRel()
+    if not State.MouseMoveFnsCached then
+        refreshMouseMoveCache(true)
+    end
+    local fn = State.MouseMoveRelFn
+    if type(fn) == "function" then return fn end
+    refreshMouseMoveCache(true)
+    return State.MouseMoveRelFn
+end
+
+local function getMouseMoveAbs()
+    if not State.MouseMoveFnsCached then
+        refreshMouseMoveCache(true)
+    end
+    local fn = State.MouseMoveAbsFn
+    if type(fn) == "function" then return fn end
+    refreshMouseMoveCache(true)
+    return State.MouseMoveAbsFn
+end
+
+
 
 local function round(n)
     n = tonumber(n) or 0
@@ -2941,71 +3713,54 @@ local function getMouseViewportPos()
 end
 
 local function followTargetWithMouse(dt)
-    -- M2 (botao direito): nao fazer nada. Retorno imediato sem mover mouse e sem forcar cursor/icone.
-    -- Deixa a camera 100% livre para o Roblox; ao soltar M2 o follow volta normalmente.
-    local m2Down = false
-    pcall(function()
-        m2Down = UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton2)
-    end)
-    if m2Down then
-        State.SubPixelX = 0
-        State.SubPixelY = 0
-        return
-    end
-
+    -- M2: sem interfer?ncia enquanto aimbot est? ON (tracking cont?nuo). M2 livre s? quando aimbot OFF.
     if not Config.Enabled then return end
+    local m2Down = false
+    -- (sem pause/override por M2 quando Config.Enabled == true)
+
     local followEnabled = (Config.MouseFollowTarget == true) or (Config.FollowCursor == true)
     if not followEnabled then return end
-    if typeof(State.AimPoint) ~= "Vector3" then return end
+    local aimPoint = State.AimPointRawPredicted or State.AimPoint
+    if typeof(aimPoint) ~= "Vector3" then return end
     local cam = State.Camera
     if not cam then
         State.AimScreenPos = nil
         State.AimScreenDelta = nil
         State.AimScreenOnScreen = false
         State.AimScreenInFront = false
+        State.LastFollowCamCFrame = nil
         return
     end
 
-    local moveRel = getMouseMoveRel()
-    local moveAbs = getMouseMoveAbs()
+    local moveRel = State.MouseMoveRelFn
+    local moveAbs = State.MouseMoveAbsFn
+    if type(moveRel) ~= "function" and type(moveAbs) ~= "function" then
+        moveRel, moveAbs = refreshMouseMoveCache(false)
+    end
     State.DebugMoveRel = (type(moveRel) == "function")
     State.DebugMoveAbs = (type(moveAbs) == "function")
 
-    -- Projeta o alvo 3D para viewport e posiciona o AimDot (fonte visual real).
-    local v3, _ = cam:WorldToViewportPoint(State.AimPoint)
+    -- Reutiliza proje??o calculada no onStep quando dispon?vel (evita projetar 2x no mesmo frame)
+    local targetPos = State.AimViewportPos2
+    local inFront = State.AimViewportInFront == true
+    local onScreenBool = State.AimViewportOnScreen == true
     local vs = cam.ViewportSize or Vector2.new(1280, 720)
-    local vsX = vs.X or 1280
-    local vsY = vs.Y or 720
-    local targetPos = nil
-    local inFront = (typeof(v3) == "Vector3") and (v3.Z > 0)
-    local onScreenBool = false
-
-    if inFront then
-        -- WorldToViewportPoint -> coordenadas de viewport; ScreenGui IgnoreGuiInset=true aceita direto.
-        targetPos = Vector2.new(v3.X, v3.Y)
-        local margin = 50
-        onScreenBool = (v3.X >= -margin) and (v3.X <= (vsX + margin)) and (v3.Y >= -margin) and (v3.Y <= (vsY + margin))
-    else
-        -- Atras da camera: projeta na borda para manter referencia visual coerente.
-        local cx = vsX * 0.5
-        local cy = vsY * 0.5
-        local dxFromCenter = (typeof(v3) == "Vector3" and (v3.X - cx) or 0)
-        local dyFromCenter = (typeof(v3) == "Vector3" and (v3.Y - cy) or -1)
-        dxFromCenter = -dxFromCenter
-        dyFromCenter = -dyFromCenter
-        if math.abs(dxFromCenter) < 0.001 and math.abs(dyFromCenter) < 0.001 then
-            dyFromCenter = -1
-        end
-        local mag = math.sqrt(dxFromCenter * dxFromCenter + dyFromCenter * dyFromCenter)
-        if mag < 0.001 then mag = 1 end
-        local nx, ny = dxFromCenter / mag, dyFromCenter / mag
-        local edgePadding = 24
-        local maxX = math.max(40, (vsX * 0.5) - edgePadding)
-        local maxY = math.max(40, (vsY * 0.5) - edgePadding)
-        local scale = math.min(maxX / math.max(math.abs(nx), 0.001), maxY / math.max(math.abs(ny), 0.001))
-        targetPos = Vector2.new(cx + (nx * scale), cy + (ny * scale))
-        onScreenBool = false
-        inFront = false
+    if typeof(targetPos) ~= "Vector2" then
+        local vp2, onS, inF = projectAimToScreen(aimPoint)
+        targetPos = vp2
+        onScreenBool = onS == true
+        inFront = inF == true
+        State.AimViewportPos2 = vp2
+        State.AimViewportOnScreen = onScreenBool
+        State.AimViewportInFront = inFront
+    end
+    if typeof(targetPos) ~= "Vector2" then
+        State.AimScreenPos = nil
+        State.AimScreenDelta = nil
+        State.AimScreenOnScreen = false
+        State.AimScreenInFront = false
+        State.LastFollowCamCFrame = nil
+        return
     end
 
     targetPos = clampToScreen(targetPos, vs, 6)
@@ -3016,7 +3771,7 @@ local function followTargetWithMouse(dt)
     local dot = State.AimDot
     if dot and dot.Parent then
         dot.Position = UDim2.fromOffset(dotScreenPos.X, dotScreenPos.Y)
-        -- Mantem logica interna/posicao intacta; oculto visualmente para HUD limpa
+        -- Mant?m l?gica interna/posi??o intacta; oculto visualmente para HUD limpa
         dot.Visible = false
     end
 
@@ -3024,7 +3779,7 @@ local function followTargetWithMouse(dt)
     State.AimScreenOnScreen = onScreenBool
     State.AimScreenInFront = inFront
 
-    -- Sem funcao de movimento: mantem apenas dot/estado visual.
+    -- Sem fun??o de movimento: mant?m apenas dot/estado visual.
     if type(moveRel) ~= "function" and type(moveAbs) ~= "function" then
         State.SubPixelX = 0
         State.SubPixelY = 0
@@ -3032,16 +3787,17 @@ local function followTargetWithMouse(dt)
         return
     end
 
-    -- Nao mover cursor quando o alvo nao esta na frente (dot oculto).
+    -- Nao mover cursor quando o alvo nao est? na frente (dot oculto).
     if not inFront then
         State.SubPixelX = 0
         State.SubPixelY = 0
         State.AimScreenDelta = nil
+        State.LastFollowCamCFrame = nil
         return
     end
 
-    -- Delta pixel-exato: posicao REAL renderizada do AimDot vs posicao REAL do mouse.
-    -- Ambos no mesmo espaco de tela (GetMouseLocation / mousemoverel).
+    -- Delta pixel-exato: posi??o REAL renderizada do AimDot vs posi??o REAL do mouse.
+    -- Ambos no mesmo espa?o de tela (GetMouseLocation / mousemoverel).
     if not (dot and dot.Parent) then
         State.AimScreenDelta = nil
         return
@@ -3055,10 +3811,9 @@ local function followTargetWithMouse(dt)
     end
 
     local dotCenter = absPos + (absSize * 0.5)
-    local guiInset = getGuiInsetVec()
-    local screenGui = dot:FindFirstAncestorOfClass("ScreenGui") or State.AimDotGui
-    -- Se IgnoreGuiInset == true, dotCenter ja esta no espaco de GetMouseLocation().
-    -- Se IgnoreGuiInset == false, soma guiInset para converter para o espaco de GetMouseLocation().
+    local screenGui = State.AimDotScreenGui or State.AimDotGui or (dot and dot.FindFirstAncestorOfClass and dot:FindFirstAncestorOfClass("ScreenGui"))
+    if screenGui then State.AimDotScreenGui = screenGui end
+    -- Se IgnoreGuiInset == true, dotCenter j? est? no espa?o de GetMouseLocation().
     local targetScreenPos = (screenGui and screenGui.IgnoreGuiInset == true) and dotCenter or (dotCenter + guiInset)
 
     local currentMousePos = getRawMouseLocation() -- UserInputService:GetMouseLocation() (screen space)
@@ -3067,63 +3822,94 @@ local function followTargetWithMouse(dt)
         return
     end
 
+    -- Compensa??o de velocidade angular da c?mera (Anti-Arrasto / setas Left-Right)
+    -- Calcula o deslocamento de tela causado pela rota??o da c?mera entre o frame anterior e o atual.
+    local camRotCompX, camRotCompY = 0, 0
+    local prevCamCF = State.LastFollowCamCFrame
+    local curCamCF = cam.CFrame
+    if prevCamCF and typeof(aimPoint) == "Vector3" then
+        local prevP = projectToViewportAtCFrame(prevCamCF, cam.FieldOfView, vs, aimPoint)
+        local curP = projectToViewportAtCFrame(curCamCF, cam.FieldOfView, vs, aimPoint)
+        if prevP and curP then
+            camRotCompX = curP.X - prevP.X
+            camRotCompY = curP.Y - prevP.Y
+        end
+    end
+    State.LastFollowCamCFrame = curCamCF
+    State.CamRotCompX = camRotCompX
+    State.CamRotCompY = camRotCompY
+
     local dx = targetScreenPos.X - currentMousePos.X
     local dy = targetScreenPos.Y - currentMousePos.Y
+
+    -- Cancelamento ativo de delta manual (Anti-Hand-Drift): captura/subtrai delta f?sico da m?o
+    -- no pr?ximo passo de mousemoverel para eliminar "briga" m?o x aimbot.
+    local mdx = tonumber(State.ManualMouseDeltaX) or 0
+    local mdy = tonumber(State.ManualMouseDeltaY) or 0
+    State.ManualMouseDeltaX = 0
+    State.ManualMouseDeltaY = 0
+    if (mdx ~= 0 or mdy ~= 0) and Config.Enabled and State.Locked and (not m2Down) then
+        -- Se a posi??o real do cursor j? refletiu o delta manual, dx j? compensa (sinais opostos) => n?o dobrar.
+        -- Caso contr?rio, subtrai o delta manual do pr?ximo passo de mousemoverel.
+        local adjX = mdx
+        local adjY = mdy
+        if (dx ~= 0) and ((dx > 0) ~= (mdx > 0)) then adjX = 0 end
+        if (dy ~= 0) and ((dy > 0) ~= (mdy > 0)) then adjY = 0 end
+        dx = dx - adjX
+        dy = dy - adjY
+    end
+
+    -- dx/dy incluem rota??o de c?mera + compensa??o ativa de delta manual (anti-hand-drift).
+    -- Enviamos esse delta total integralmente ao mousemoverel.
     State.AimScreenDelta = Vector2.new(dx, dy)
 
     local now = nowClock()
-    if (now - (tonumber(State.LastMouseMoveAt) or 0)) < (tonumber(Config.MouseMoveCooldown) or 0.01) then
-        return
-    end
 
-    local dist = sqrt((dx * dx) + (dy * dy))
-    local deadzone = 1
-    if dist <= deadzone then
+    -- Se alvo est? atr?s da c?mera/off-front, n?o mover mouse por posi??o stale; Camera Assist gira de volta.
+    if not (State.AimViewportInFront == true or State.AimScreenInFront == true) then
         State.SubPixelX = 0
         State.SubPixelY = 0
+        State.ManualMouseDeltaX = 0
+        State.ManualMouseDeltaY = 0
         State.LastMouseMoveAt = now
         return
     end
 
-    -- Tracking rapido/fluido: sem limitador de passo maximo por frame.
-    -- > 4px: ganho rapido para grudar quase instantaneamente; <= 4px: 1:1 direto + sub-pixel.
-    local dtClamped = clamp(tonumber(dt) or (1 / 60), 0.001, 0.1)
-    local alpha
-    if dist > 4 then
-        alpha = clamp(1 - math.exp(-55 * dtClamped), 0.65, 0.95)
+    -- Rastreamento cont?nuo (Hard Lock 1:1): move o cursor REAL a cada frame (RenderStepped ~180Hz)
+    -- enquanto Config.Enabled e alvo v?lido travado (M2 n?o pressionado). Sem gate de pulse-snap.
+    -- Deadzone 0px, alpha 1.0, delta total imediato (acumulador sub-pixel) para grudar 100% no alvo.
+    if dx ~= 0 or dy ~= 0 then
+        State.SubPixelX = (tonumber(State.SubPixelX) or 0) + dx
+        State.SubPixelY = (tonumber(State.SubPixelY) or 0) + dy
+
+        local stepX, remX = math.modf(State.SubPixelX)
+        local stepY, remY = math.modf(State.SubPixelY)
+        State.SubPixelX = remX
+        State.SubPixelY = remY
+
+        if stepX ~= 0 or stepY ~= 0 then
+            State.LastMouseMoveAt = now
+            -- Movimento relativo preferido (mais confi?vel para "grudar" no alvo)
+            if type(moveRel) == "function" then
+                pcall(moveRel, stepX, stepY)
+                return
+            end
+            -- Fallback absoluto (se existir) - coords em espa?o de tela (GetMouseLocation)
+            if type(moveAbs) == "function" then
+                local absX = currentMousePos.X + stepX
+                local absY = currentMousePos.Y + stepY
+                pcall(moveAbs, round(absX), round(absY))
+            end
+            return
+        end
     else
-        alpha = 1.0
+        State.SubPixelX = 0
+        State.SubPixelY = 0
     end
 
-    State.SubPixelX = (tonumber(State.SubPixelX) or 0) + (dx * alpha)
-    State.SubPixelY = (tonumber(State.SubPixelY) or 0) + (dy * alpha)
-
-    local stepX, remX = math.modf(State.SubPixelX)
-    local stepY, remY = math.modf(State.SubPixelY)
-    State.SubPixelX = remX
-    State.SubPixelY = remY
-
-    if stepX == 0 and stepY == 0 then
-        State.LastMouseMoveAt = now
-        return
-    end
-
+    -- Sem delta inteiro para enviar agora (subpixel acumulado) ou j? alinhado.
     State.LastMouseMoveAt = now
-
-    -- Movimento relativo preferido (mais confiavel para "grudar" no alvo)
-    if type(moveRel) == "function" then
-        pcall(moveRel, stepX, stepY)
-        return
-    end
-
-    -- Fallback absoluto (se existir) - coords em espaco de tela (GetMouseLocation)
-    if type(moveAbs) == "function" then
-        local absX = currentMousePos.X + stepX
-        local absY = currentMousePos.Y + stepY
-        pcall(moveAbs, round(absX), round(absY))
-    end
 end
-
 -- ============================ HUD ============================
 local K = {
     panel = Color3.fromRGB(10, 10, 12),
@@ -3347,9 +4133,7 @@ refreshPlayerList = function(force)
                     State.ManualLock = nil
                 end
                 if (not newAllowed) and State.Locked == p then
-                    State.Locked = nil
-                    State.AimPoint = nil
-                    State.SmoothedAimPoint = nil
+                    setCurrentTarget(nil)
                 end
 
                 State.ListDirty = true
@@ -3361,18 +4145,14 @@ refreshPlayerList = function(force)
                 if State.ManualLock == p then
                     -- Despinnar lock manual: limpa alvo atual tambem para o auto-select poder trocar livremente.
                     State.ManualLock = nil
-                    State.Locked = nil
-                    State.AimPoint = nil
-                    State.SmoothedAimPoint = nil
-                    State.LastVisibleAt = 0
-                    State.LastValidAt = 0
+                    setCurrentTarget(nil)
                 else
                     State.PlayerAllow[p.UserId] = true
                     State.ManualLock = p
                     State.Locked = p
                     State.LastVisibleAt = nowClock()
                     State.LastValidAt = nowClock()
-                    State.SmoothedAimPoint = nil
+                    resetTargetRuntimeState({ clearAim = true })
                 end
                 State.ListDirty = true
                 refreshPlayerList(true)
@@ -3398,10 +4178,14 @@ refreshPlayerList = function(force)
         if item.userName and item.userName ~= item.name then
             display = item.name .. " (@" .. item.userName .. ")"
         end
+        local ff = hasForceField(p)
         if item.safe then
             display = display .. " [SAFE]"
         elseif not item.allowed then
             display = display .. " [ALIADO]"
+        end
+        if ff then
+            display = display .. " [FF]"
         end
         row.NameLabel.Text = display
 
@@ -3534,7 +4318,19 @@ updateHud = function()
         local aimMode = string.upper(tostring(Config.AimAcquireMode or "hybrid"))
         local skl = (Config.AggressiveSilent == true) and "ON" or "OFF"
         local tdMode = (force3D and "FORCE") or "AUTO"
-        hud.InfoLine.Text = string.format("Dist: %s | HP: %d%% | FOV: %s | W:%s | AIM:%s | SKL:%s | 3D:%s", distText, hpPct, fovText, mode, aimMode, skl, tdMode)
+        local trigText = (Config.TriggerEnabled == true) and "ON" or "OFF"
+        local psmLower = tostring(Config.ProjectileSpeedMode or "auto"):lower()
+        local velMode = tostring(State.LastProjectileSpeedName or (Config.ProjectileSpeedMode or "AUTO"))
+        if psmLower == "aoe" or psmLower == "chao" or psmLower == "chão" then
+            velMode = "AOE"
+        elseif State.AoeGroundActive == true and psmLower == "auto" then
+            velMode = "AUTO+AOE"
+        elseif velMode == "AUTO" and psmLower ~= "auto" then
+            local mm = psmLower
+            if mm == "fast" then velMode = "RAPIDO" elseif mm == "medium" then velMode = "MEDIO" elseif mm == "slow" then velMode = "LENTO" end
+        end
+        local invTag = (State.TargetInvulnerable == true) and " | IMUNE" or ""
+        hud.InfoLine.Text = string.format("Dist: %s | HP: %d%% | FOV: %s | W:%s | AIM:%s | VEL:%s | TRG:%s | 3D:%s%s", distText, hpPct, fovText, mode, aimMode, velMode, trigText, tdMode, invTag)
     else
         hud.TargetName.Text = enabled and "BUSCANDO ALVO..." or "AIMBOT DESLIGADO"
         hud.TargetName.TextColor3 = enabled and K.soft or K.dim
@@ -3548,7 +4344,16 @@ updateHud = function()
         local aimMode = string.upper(tostring(Config.AimAcquireMode or "hybrid"))
         local skl = (Config.AggressiveSilent == true) and "ON" or "OFF"
         local tdMode = ((Config.Force3DAimAlways == true) and "FORCE") or ((Config.Force3DAimOffscreen ~= false) and "AUTO" or "OFF")
-        hud.InfoLine.Text = string.format("Dist: -- | HP: -- | FOV: -- | W:%s | AIM:%s | SKL:%s | 3D:%s", mode, aimMode, skl, tdMode)
+        local trigText = (Config.TriggerEnabled == true) and "ON" or "OFF"
+        local psmLower = tostring(Config.ProjectileSpeedMode or "auto"):lower()
+        local velMode = tostring(State.LastProjectileSpeedName or (Config.ProjectileSpeedMode or "AUTO"))
+        if psmLower == "aoe" or psmLower == "chao" or psmLower == "chão" then
+            velMode = "AOE"
+        elseif velMode == "AUTO" and psmLower ~= "auto" then
+            local mm = psmLower
+            if mm == "fast" then velMode = "RAPIDO" elseif mm == "medium" then velMode = "MEDIO" elseif mm == "slow" then velMode = "LENTO" end
+        end
+        hud.InfoLine.Text = string.format("Dist: -- | HP: -- | FOV: -- | W:%s | AIM:%s | VEL:%s | TRG:%s | 3D:%s", mode, aimMode, velMode, trigText, tdMode)
     end
 
     local function styleFooterBtn(btn, on, onText, offText)
@@ -3558,7 +4363,22 @@ updateHud = function()
         btn.BackgroundColor3 = on and Color3.fromRGB(16, 28, 22) or Color3.fromRGB(30, 16, 16)
     end
 
-    styleFooterBtn(hud.CamBtn, Config.CameraLockEnabled, "CAM: ON", "CAM: OFF")
+    if hud.CamBtn then
+        local camMode = getCameraLockMode()
+        if camMode == "assist" then
+            hud.CamBtn.Text = "CAM: ASSIST"
+            hud.CamBtn.TextColor3 = K.warn
+            hud.CamBtn.BackgroundColor3 = Color3.fromRGB(28, 24, 12)
+        elseif camMode == "lock" then
+            hud.CamBtn.Text = "CAM: LOCK"
+            hud.CamBtn.TextColor3 = K.ok
+            hud.CamBtn.BackgroundColor3 = Color3.fromRGB(16, 28, 22)
+        else
+            hud.CamBtn.Text = "CAM: OFF"
+            hud.CamBtn.TextColor3 = K.bad
+            hud.CamBtn.BackgroundColor3 = Color3.fromRGB(30, 16, 16)
+        end
+    end
     styleFooterBtn(hud.SilentBtn, Config.SilentAimEnabled, "SILENT: ON", "SILENT: OFF")
     styleFooterBtn(hud.WallBtn, Config.WallCheck, "WALL: ON", "WALL: OFF")
     styleFooterBtn(hud.PredBtn, Config.PredictionEnabled, "PRED: ON", "PRED: OFF")
@@ -3597,17 +4417,55 @@ updateHud = function()
     end
 
     if hud.DistInfoBtn then
-        hud.DistInfoBtn.Text = "RANGE: " .. tostring(math.floor(tonumber(Config.SelectionRadius) or 8000))
+        hud.DistInfoBtn.Text = "RANGE: " .. tostring(math.floor(tonumber(Config.SelectionRadius) or 1200))
         hud.DistInfoBtn.TextColor3 = K.soft
         hud.DistInfoBtn.BackgroundColor3 = K.field
+    end
+
+    if hud.FovBtn then
+        local enabled = (Config.FovEnabled ~= false)
+        local r = math.floor(tonumber(Config.FovRadius) or 240)
+        if not enabled then
+            hud.FovBtn.Text = "FOV: OFF"
+            hud.FovBtn.TextColor3 = K.bad
+            hud.FovBtn.BackgroundColor3 = Color3.fromRGB(30, 16, 16)
+        else
+            hud.FovBtn.Text = "FOV: " .. tostring(r) .. "px"
+            if r <= 160 then
+                hud.FovBtn.TextColor3 = Color3.fromRGB(140, 220, 255) -- 160px
+            elseif r <= 240 then
+                hud.FovBtn.TextColor3 = K.ok -- 240px
+            else
+                hud.FovBtn.TextColor3 = K.warn -- 330px
+            end
+            hud.FovBtn.BackgroundColor3 = Color3.fromRGB(16, 24, 28)
+        end
+    end
+
+    if hud.FovRingBtn then
+        local m = tostring(Config.FovCircleMode or "off_only"):lower()
+        if m == "always" or m == "sempre" then
+            hud.FovRingBtn.Text = "ANEL FOV: SEMPRE"
+            hud.FovRingBtn.TextColor3 = K.ok
+            hud.FovRingBtn.BackgroundColor3 = Color3.fromRGB(16, 28, 22)
+        elseif m == "hide" or m == "off" then
+            hud.FovRingBtn.Text = "ANEL FOV: HIDE"
+            hud.FovRingBtn.TextColor3 = K.bad
+            hud.FovRingBtn.BackgroundColor3 = Color3.fromRGB(30, 16, 16)
+        else
+            hud.FovRingBtn.Text = "ANEL FOV: OFF-ONLY"
+            hud.FovRingBtn.TextColor3 = K.warn
+            hud.FovRingBtn.BackgroundColor3 = Color3.fromRGB(28, 24, 12)
+        end
     end
 
     if hud.SlotBtn then
         local on = Config.AutoSlotAdapt == true
         local slot = string.upper(tostring(State.CurrentSlotType or "none"))
-        hud.SlotBtn.Text = on and ("SLOT: " .. slot) or "SLOT: OFF"
-        hud.SlotBtn.TextColor3 = on and K.ok or K.bad
-        hud.SlotBtn.BackgroundColor3 = on and Color3.fromRGB(16, 28, 22) or Color3.fromRGB(30, 16, 16)
+        local suffix = on and "" or " (MANUAL)"
+        hud.SlotBtn.Text = "SLOT: " .. slot .. suffix
+        hud.SlotBtn.TextColor3 = (slot ~= "NONE") and K.ok or K.soft
+        hud.SlotBtn.BackgroundColor3 = on and Color3.fromRGB(16, 28, 22) or K.field
     end
 
     if hud.CursorBtn then
@@ -3625,6 +4483,39 @@ updateHud = function()
         hud.FollowBtn.Text = on and "FOLLOW: ON" or "FOLLOW: OFF"
         hud.FollowBtn.TextColor3 = (on and supported) and K.ok or (on and K.warn or K.soft)
         hud.FollowBtn.BackgroundColor3 = on and Color3.fromRGB(16, 28, 22) or K.field
+    end
+
+    if hud.VelBtn then
+        local psm = tostring(Config.ProjectileSpeedMode or "auto"):lower()
+        local velText = "VEL: AUTO"
+        local col = K.soft
+        if psm == "fast" or psm == "rapido" or psm == "rápido" then
+            velText = "VEL: RAPIDO (2400)"
+            col = K.ok
+        elseif psm == "medium" or psm == "medio" or psm == "médio" then
+            velText = "VEL: MEDIO (1200)"
+            col = K.warn
+        elseif psm == "slow" or psm == "lento" then
+            velText = "VEL: LENTO (650)"
+            col = Color3.fromRGB(140, 190, 255)
+        elseif psm == "aoe" or psm == "chao" or psm == "chão" then
+            velText = "VEL: AOE (CHAO)"
+            col = Color3.fromRGB(255, 170, 70)
+        end
+        if psm == "auto" and State.AoeGroundActive == true then
+            velText = "VEL: AUTO (AOE CHAO)"
+            col = Color3.fromRGB(255, 190, 90)
+        end
+        hud.VelBtn.Text = velText
+        hud.VelBtn.TextColor3 = col
+        hud.VelBtn.BackgroundColor3 = (psm ~= "auto") and Color3.fromRGB(16, 28, 22) or K.field
+    end
+
+    if hud.TriggerBtn then
+        local on = Config.TriggerEnabled == true
+        hud.TriggerBtn.Text = on and "TRIGGER M1: ON" or "TRIGGER M1: OFF"
+        hud.TriggerBtn.TextColor3 = on and K.ok or K.soft
+        hud.TriggerBtn.BackgroundColor3 = on and Color3.fromRGB(16, 28, 22) or K.field
     end
 
     if hud.AggrBtn then
@@ -3753,7 +4644,44 @@ createHud = function()
 
     State.AimDot = aimDot
     State.AimDotGui = aimDotGui
+    State.AimDotScreenGui = aimDotGui
     State.CursorDot = cursorDot
+
+    -- FOV circle (visual discreto, centralizado no viewport; IgnoreGuiInset=false conforme spec)
+    local fovGui = Instance.new("ScreenGui")
+    fovGui.Name = "SOFIA_FOV_GUI"
+    fovGui.ResetOnSpawn = false
+    fovGui.IgnoreGuiInset = false
+    fovGui.DisplayOrder = 1000
+    fovGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    fovGui.Parent = pg
+    fovGui.Enabled = true
+
+    local fovCircle = Instance.new("Frame")
+    fovCircle.Name = "FovCircle"
+    fovCircle.AnchorPoint = Vector2.new(0.5, 0.5)
+    fovCircle.Position = UDim2.fromScale(0.5, 0.5) -- centro da tela (GUI area)
+    fovCircle.Size = UDim2.fromOffset((tonumber(Config.FovRadius) or 240) * 2, (tonumber(Config.FovRadius) or 240) * 2)
+    fovCircle.BackgroundTransparency = 1
+    fovCircle.BorderSizePixel = 0
+    local _fovMode0 = tostring(Config.FovCircleMode or "always"):lower()
+    local _fovShow0 = (Config.Enabled == true) or (_fovMode0 ~= "hide" and _fovMode0 ~= "off")
+    fovCircle.Visible = _fovShow0
+    fovCircle.ZIndex = 40
+    fovCircle.Parent = fovGui
+
+    local fovCorner = Instance.new("UICorner", fovCircle)
+    fovCorner.CornerRadius = UDim.new(1, 0)
+
+    local fovStroke = Instance.new("UIStroke", fovCircle)
+    fovStroke.Color = Color3.fromRGB(255, 255, 255)
+    fovStroke.Thickness = 1
+    fovStroke.Transparency = 0.65
+    fovStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+
+    State.FovCircleGui = fovGui
+    State.FovCircle = fovCircle
+    State.FovCircleStroke = fovStroke
 
     local panel = Instance.new("Frame")
     panel.Name = "Panel"
@@ -3927,7 +4855,7 @@ createHud = function()
     hintLine.TextSize = 9
     hintLine.TextXAlignment = Enum.TextXAlignment.Left
     hintLine.TextColor3 = Color3.fromRGB(95, 95, 105)
-    hintLine.Text = "LALT: ON/OFF | G: TROCAR ALVO | RCTRL: MENU"
+    hintLine.Text = "LALT: ON/OFF | G: TROCAR ALVO | T: TRIGGER M1 | RCTRL: MENU"
     hintLine.Parent = status
 
     -- Controls
@@ -4087,18 +5015,16 @@ createHud = function()
         table.insert(auraButtons, {btn = btn, stroke = st, color = def.color})
 
         btn.MouseButton1Click:Connect(function()
-            Config.HighlightColor = def.color
-            Config.HighlightOutlineColor = def.color
-            local hl = State.TargetHighlight
-            if hl and hl.Parent then
-                pcall(function()
-                    hl.FillColor = def.color
-                    hl.OutlineColor = def.color
-                end)
-            else
-                updateHighlight()
-            end
+            -- Cor global: aplica de uma vez s? no script inteiro (aura + anel FOV) para todos os slots
+            local slotKey = getActiveSlotType()
+            setGlobalAuraColor(def.color, slotKey)
+
+            -- Atualiza aura/anel na hora (se invulner?vel, updateHighlight mant?m cinza e restaura depois)
+            updateHighlight()
+            updateFovCircle()
             refreshAuraButtons()
+            State.ListDirty = true
+            updateHud()
         end)
     end
 
@@ -4109,7 +5035,7 @@ createHud = function()
     footer.Name = "Footer"
     footer.LayoutOrder = 6
     footer.BackgroundTransparency = 1
-    footer.Size = UDim2.new(1, 0, 0, 74)
+    footer.Size = UDim2.new(1, 0, 0, 102)
     footer.Parent = root
 
     local footerLayout = Instance.new("UIListLayout")
@@ -4154,6 +5080,18 @@ createHud = function()
     footerRow3Layout.Padding = UDim.new(0, 6)
     footerRow3Layout.Parent = footerRow3
 
+    local footerRow4 = Instance.new("Frame")
+    footerRow4.Name = "Row4"
+    footerRow4.LayoutOrder = 4
+    footerRow4.BackgroundTransparency = 1
+    footerRow4.Size = UDim2.new(1, 0, 0, 22)
+    footerRow4.Parent = footer
+    local footerRow4Layout = Instance.new("UIListLayout")
+    footerRow4Layout.FillDirection = Enum.FillDirection.Horizontal
+    footerRow4Layout.SortOrder = Enum.SortOrder.LayoutOrder
+    footerRow4Layout.Padding = UDim.new(0, 6)
+    footerRow4Layout.Parent = footerRow4
+
     local function makeFooterBtn(parent, text, width, order)
         local b = Instance.new("TextButton")
         b.LayoutOrder = order
@@ -4173,7 +5111,7 @@ createHud = function()
         return b
     end
 
-    local camBtn = makeFooterBtn(footerRow1, "CAM: OFF", 60, 1)
+    local camBtn = makeFooterBtn(footerRow1, "CAM: ASSIST", 76, 1)
     local silentBtn = makeFooterBtn(footerRow1, "SILENT: ON", 72, 2)
     local wallBtn = makeFooterBtn(footerRow1, "WALL: ON", 60, 3)
     local predBtn = makeFooterBtn(footerRow1, "PRED: ON", 60, 4)
@@ -4181,12 +5119,17 @@ createHud = function()
 
     local aimModeBtn = makeFooterBtn(footerRow2, "AIM: AUTO", 76, 1)
     local priorityBtn = makeFooterBtn(footerRow2, "PRIORITY: SMART", 96, 2)
-    local distInfoBtn = makeFooterBtn(footerRow2, "RANGE: 35000", 74, 3)
+    local distInfoBtn = makeFooterBtn(footerRow2, "RANGE: 1200", 74, 3)
     local cursorBtn = makeFooterBtn(footerRow2, "CURSOR: SHOW", 80, 4)
 
-    local slotBtn = makeFooterBtn(footerRow3, "SLOT: AUTO", 92, 1)
-    local followBtn = makeFooterBtn(footerRow3, "FOLLOW: ON", 92, 2)
-    local aggrBtn = makeFooterBtn(footerRow3, "SKILL: ON", 84, 3)
+    local slotBtn = makeFooterBtn(footerRow3, "SLOT: AUTO", 86, 1)
+    local followBtn = makeFooterBtn(footerRow3, "FOLLOW: ON", 80, 2)
+    local velBtn = makeFooterBtn(footerRow3, "VEL: AUTO", 84, 3)
+    local triggerBtn = makeFooterBtn(footerRow3, "TRIGGER M1: OFF", 96, 4)
+    local aggrBtn = makeFooterBtn(footerRow3, "SKILL: ON", 72, 5)
+
+    local fovBtn = makeFooterBtn(footerRow4, "FOV: 240px", 92, 1)
+    local fovRingBtn = makeFooterBtn(footerRow4, "ANEL FOV: SEMPRE", 118, 2)
 
     makeDrag(header, panel)
 
@@ -4219,7 +5162,11 @@ createHud = function()
         SlotBtn = slotBtn,
         CursorBtn = cursorBtn,
         FollowBtn = followBtn,
+        VelBtn = velBtn,
+        TriggerBtn = triggerBtn,
         AggrBtn = aggrBtn,
+        FovBtn = fovBtn,
+        FovRingBtn = fovRingBtn,
         AuraButtons = auraButtons,
         RefreshAuraButtons = refreshAuraButtons,
         PlayerRows = {},
@@ -4228,11 +5175,12 @@ createHud = function()
     toggleBtn.MouseButton1Click:Connect(function()
         Config.Enabled = not Config.Enabled
         if not Config.Enabled then
-            State.AimPoint = nil
-            State.SmoothedAimPoint = nil
+            resetTargetRuntimeState({ clearAim = true })
+            clearHighlight()
             setCursorHidden(false) -- regra: cursor só some com aimbot ativo
         end
         State.ListDirty = true
+        updateFovCircle()
         updateHud()
     end)
 
@@ -4269,9 +5217,7 @@ createHud = function()
             State.ManualLock = nil
         end
         if State.Locked and State.PlayerAllow[State.Locked.UserId] == false then
-            State.Locked = nil
-            State.AimPoint = nil
-            State.SmoothedAimPoint = nil
+            setCurrentTarget(nil)
         end
         State.ListDirty = true
         refreshPlayerList(true)
@@ -4280,9 +5226,7 @@ createHud = function()
 
     unlockBtn.MouseButton1Click:Connect(function()
         State.ManualLock = nil
-        State.Locked = nil
-        State.AimPoint = nil
-        State.SmoothedAimPoint = nil
+        setCurrentTarget(nil)
         State.SubPixelX = 0
         State.SubPixelY = 0
         State.LastSwitchAt = nowClock()
@@ -4316,7 +5260,50 @@ createHud = function()
     end)
 
     camBtn.MouseButton1Click:Connect(function()
-        Config.CameraLockEnabled = not Config.CameraLockEnabled
+        local m = getCameraLockMode()
+        if m == "off" then
+            Config.CameraLockMode = "assist"
+        elseif m == "assist" then
+            Config.CameraLockMode = "lock"
+        else
+            Config.CameraLockMode = "off"
+        end
+        Config.CameraLockEnabled = (Config.CameraLockMode == "lock")
+        updateHud()
+    end)
+
+    fovBtn.MouseButton1Click:Connect(function()
+        local enabled = (Config.FovEnabled ~= false)
+        local r = math.floor(tonumber(Config.FovRadius) or 240)
+        if (not enabled) then
+            Config.FovEnabled = true
+            Config.FovRadius = 160
+        elseif r <= 160 then
+            Config.FovEnabled = true
+            Config.FovRadius = 240
+        elseif r <= 240 then
+            Config.FovEnabled = true
+            Config.FovRadius = 330
+        else
+            Config.FovEnabled = false
+            -- mant?m o raio ?ltimo para refer?ncia visual/retorno
+            Config.FovRadius = 240
+        end
+        updateFovCircle()
+        updateHud()
+    end)
+
+    fovRingBtn.MouseButton1Click:Connect(function()
+        local m = tostring(Config.FovCircleMode or "off_only"):lower()
+        if m == "always" or m == "sempre" then
+            Config.FovCircleMode = "hide"
+        elseif m == "hide" or m == "off" then
+            Config.FovCircleMode = "off_only"
+        else
+            -- off_only -> always
+            Config.FovCircleMode = "always"
+        end
+        updateFovCircle()
         updateHud()
     end)
 
@@ -4393,9 +5380,9 @@ createHud = function()
     end)
 
     distInfoBtn.MouseButton1Click:Connect(function()
-        -- cicla raio de aquisi??o autom?tica
-        local ranges = { 1500, 2500, 3500, 4500, 8000, 10000, 16000, 25000, 35000 }
-        local cur = tonumber(Config.SelectionRadius) or 8000
+        -- cicla raio de aquisi??o autom?tica (padr?o 1200 = metade de 1 ilha)
+        local ranges = { 1200, 1500, 2500, 3500, 4500, 8000, 10000, 16000, 25000, 35000 }
+        local cur = tonumber(Config.SelectionRadius) or 1200
         local idx = 0
         for i, v in ipairs(ranges) do
             if v == cur then idx = i break end
@@ -4409,6 +5396,7 @@ createHud = function()
         end
         idx = (idx % #ranges) + 1
         Config.SelectionRadius = ranges[idx]
+        Config.StickyRange = ranges[idx] -- sincroniza sticky com o range selecionado
         State.ListDirty = true
         updateHud()
     end)
@@ -4434,8 +5422,32 @@ createHud = function()
     end)
 
     followBtn.MouseButton1Click:Connect(function()
-        Config.MouseFollowTarget = not Config.MouseFollowTarget
-        Config.FollowCursor = (Config.MouseFollowTarget == true)
+        local newVal = not (Config.MouseFollowTarget == true)
+        Config.MouseFollowTarget = newVal
+        Config.FollowCursor = newVal
+        State.SubPixelX = 0
+        State.SubPixelY = 0
+        updateHud()
+    end)
+
+    velBtn.MouseButton1Click:Connect(function()
+        local cur = tostring(Config.ProjectileSpeedMode or "auto"):lower()
+        if cur == "auto" then
+            Config.ProjectileSpeedMode = "fast"
+        elseif cur == "fast" or cur == "rapido" or cur == "rápido" then
+            Config.ProjectileSpeedMode = "medium"
+        elseif cur == "medium" or cur == "medio" or cur == "médio" then
+            Config.ProjectileSpeedMode = "slow"
+        elseif cur == "slow" or cur == "lento" then
+            Config.ProjectileSpeedMode = "aoe"
+        else
+            Config.ProjectileSpeedMode = "auto"
+        end
+        updateHud()
+    end)
+
+    triggerBtn.MouseButton1Click:Connect(function()
+        Config.TriggerEnabled = not (Config.TriggerEnabled == true)
         updateHud()
     end)
 
@@ -4564,6 +5576,70 @@ local function bindLocalCharacter(char)
     updateSlotPreset(true)
 end
 
+local function updateFovCircle()
+    local circle = State.FovCircle
+    local stroke = State.FovCircleStroke
+    local gui = State.FovCircleGui
+    if not (circle and circle.Parent) then return end
+
+    local mode = tostring(Config.FovCircleMode or "always"):lower()
+    local show = false
+    if Config.Enabled == true then
+        -- Spec (Camada Interna): enquanto aimbot ligado, manter anel visual ativo no centro da tela
+        show = true
+    else
+        -- Aimbot desligado: segue modo do bot?o (permite enquadrar antes de ligar)
+        if mode == "hide" or mode == "off" then
+            show = false
+        else
+            -- always / off_only => mostra com aimbot desligado
+            show = true
+        end
+    end
+    circle.Visible = show
+    if gui and gui.Parent then gui.Enabled = true end
+    if not show then return end
+
+    local cam = State.Camera or Workspace.CurrentCamera
+    local radius = math.floor(tonumber(Config.FovRadius) or 240)
+    if radius < 30 then radius = 30 end
+
+    if cam then
+        local vs = cam.ViewportSize
+        local inset = getGuiInsetVec()
+        -- ScreenGui IgnoreGuiInset=false: compensar GuiInset para centralizar no centro real do viewport
+        circle.Position = UDim2.fromOffset((vs.X * 0.5) - inset.X, (vs.Y * 0.5) - inset.Y)
+    else
+        circle.Position = UDim2.fromScale(0.5, 0.5)
+    end
+
+    circle.Size = UDim2.fromOffset(radius * 2, radius * 2)
+
+    -- Cor: acompanha cor do slot atual (Melee/Fruit/Sword/Gun) ou branco/ciano sutil sem alvo
+    local color = Color3.fromRGB(190, 240, 245) -- branco/ciano sutil (sem alvo)
+    if Config.Enabled == true then
+        local slot = getActiveSlotType()
+        local p = getSlotProfile(slot)
+        if p and p.color then
+            color = p.color
+        elseif slot and slot ~= "none" then
+            color = (State.ActiveSlotColor or Config.HighlightColor or color)
+        end
+    elseif State.Locked and State.AimPoint then
+        local p = getSlotProfile(getActiveSlotType())
+        if p and p.color then
+            color = p.color
+        else
+            color = (State.ActiveSlotColor or Config.HighlightColor or color)
+        end
+    end
+    if stroke then
+        stroke.Color = color
+        stroke.Thickness = 1
+        stroke.Transparency = (Config.FovEnabled == false) and 0.82 or 0.65
+    end
+end
+
 local function updateAimIndicator()
     local dot = State.AimDot
     if not dot or not dot.Parent then return end
@@ -4583,7 +5659,7 @@ end
 local function onStep(dt)
     if State.Stopped then return end
 
-    -- Atualiza indicador visual da posicao REAL do cursor (todo frame) - oculto por padrao (visao limpa)
+    -- Atualiza indicador visual da posição REAL do cursor (todo frame) - oculto por padrão (visão limpa)
     local cursorDot = State.CursorDot
     if cursorDot and cursorDot.Parent then
         local mouseLoc = getRawMouseLocation() -- screen-space (GetMouseLocation)
@@ -4619,6 +5695,8 @@ local function onStep(dt)
 
     if not Config.Enabled then
         State.AimPoint = nil
+        State.AimPointRawPredicted = nil
+        State.AimPointVisual = nil
         State.SmoothedAimPoint = nil
         State.AimScreenPos = nil
         State.AimScreenDelta = nil
@@ -4628,8 +5706,13 @@ local function onStep(dt)
         State.TargetScreenDist = huge
         State.TargetBand = 3
         State.TargetHealthPct = 1
+        State.AimViewportPos2 = nil
+        State.AimViewportOnScreen = false
+        State.AimViewportInFront = false
+        resetTargetRuntimeState()
         clearHighlight()
         setCursorHidden(false)
+        updateFovCircle()
         updateAimIndicator()
         State.HudAccum = (State.HudAccum or 0) + (dt or 0)
         if State.HudAccum >= 0.15 then
@@ -4646,11 +5729,17 @@ local function onStep(dt)
     end
     if (not root) or (not root.Parent) or humDead then
         State.AimPoint = nil
+        State.AimPointRawPredicted = nil
+        State.AimPointVisual = nil
         State.SmoothedAimPoint = nil
         State.AimScreenPos = nil
         State.AimScreenDelta = nil
         State.AimScreenOnScreen = false
         State.AimScreenInFront = false
+        State.AimViewportPos2 = nil
+        State.AimViewportOnScreen = false
+        State.AimViewportInFront = false
+        resetTargetRuntimeState()
         clearHighlight()
         setCursorHidden(false)
         updateAimIndicator()
@@ -4679,16 +5768,26 @@ local function onStep(dt)
                 end
                 setCurrentTarget(okInfo)
             end
-        else
-            selectTarget()
         end
     end
 
     if State.Locked then
         local aimPos, visible, dist = predictAimPoint(State.Locked)
         if aimPos then
-            local smoothed = smoothAimPoint(aimPos, dt)
-            State.AimPoint = smoothed or aimPos
+            local rawPredicted = aimPos
+            local snapActive = ((tonumber(State.SkillSnapUntil) or 0) > nowClock()) or ((tonumber(State.SkillSnapFrames) or 0) > 0) or ((tonumber(State.PulseSnapFrames) or 0) > 0)
+            local visualAim
+            if snapActive then
+                -- Pulse-Snap 1:1 (combo/extender): alpha=1.0 por 5 frames (press+release)
+                visualAim = rawPredicted
+                State.SmoothedAimPoint = rawPredicted
+            else
+                visualAim = smoothAimPoint(aimPos, dt) or aimPos
+            end
+            State.AimPointRawPredicted = rawPredicted
+            State.AimPointVisual = visualAim
+            -- Compat: AimPoint aponta para o RAW (sem dupla suavização no follow/camera)
+            State.AimPoint = rawPredicted
             State.LastAimPointAt = nowClock()
             if dist and dist == dist then
                 State.TargetDist = dist
@@ -4696,13 +5795,6 @@ local function onStep(dt)
             if visible then
                 State.LastVisibleAt = nowClock()
             end
-
-            -- Atualiza estado 3D/offscreen em tempo real (usado pelo HUD e fallback visual)
-            local sd, onS, inF = getScreenDist(State.AimPoint)
-            State.TargetScreenDist = sd
-            State.TargetOnScreen = onS == true
-            State.TargetInFront = inF == true
-            State.TargetIsOffscreen = not (onS == true)
         else
             -- Fallback de persistência (I-frame/teleporte/swap): mantém última posição conhecida por grace.
             local fallbackPos = nil
@@ -4714,18 +5806,24 @@ local function onStep(dt)
             end
 
             if fallbackPos then
-                local smoothed = smoothAimPoint(fallbackPos, dt)
-                State.AimPoint = smoothed or fallbackPos
+                local rawPredicted = fallbackPos
+                local snapActive = ((tonumber(State.SkillSnapUntil) or 0) > nowClock()) or ((tonumber(State.SkillSnapFrames) or 0) > 0) or ((tonumber(State.PulseSnapFrames) or 0) > 0)
+                local visualAim
+                if snapActive then
+                    visualAim = rawPredicted
+                    State.SmoothedAimPoint = rawPredicted
+                else
+                    visualAim = smoothAimPoint(fallbackPos, dt) or fallbackPos
+                end
+                State.AimPointRawPredicted = rawPredicted
+                State.AimPointVisual = visualAim
+                State.AimPoint = rawPredicted
                 State.LastAimPointAt = nowClock()
-
-                local sd, onS, inF = getScreenDist(State.AimPoint)
-                State.TargetScreenDist = sd
-                State.TargetOnScreen = onS == true
-                State.TargetInFront = inF == true
-                State.TargetIsOffscreen = not (onS == true)
             else
                 if (nowClock() - (tonumber(State.LastAimPointAt) or 0)) > 0.20 then
                     State.AimPoint = nil
+                    State.AimPointRawPredicted = nil
+                    State.AimPointVisual = nil
                     State.SmoothedAimPoint = nil
                 end
             end
@@ -4733,6 +5831,8 @@ local function onStep(dt)
     else
         if (nowClock() - (tonumber(State.LastAimPointAt) or 0)) > 0.08 then
             State.AimPoint = nil
+            State.AimPointRawPredicted = nil
+            State.AimPointVisual = nil
             State.SmoothedAimPoint = nil
         end
         State.TargetOnScreen = false
@@ -4740,25 +5840,94 @@ local function onStep(dt)
         State.TargetIsOffscreen = true
     end
 
-    if State.AimPoint and Config.CameraLockEnabled then
+    -- 1) Soft Camera Assist / Camera Lock primeiro (atualiza Camera.CFrame)
+    local camMode = getCameraLockMode()
+    if (State.AimPointRawPredicted or State.AimPoint) and camMode ~= "off" then
         applyCameraLock(dt)
     end
+    -- Boost suave de giro nas setas (pausa o assist durante setas; boost aplica extra)
+    applyArrowCameraTurnBoost(dt)
 
-    -- Cursor (legit visual): segue config; M2 nao e interferido aqui (camera 100% livre)
-    local wantHideCursor = Config.Enabled and (Config.HideCursorWhenEnabled == true)
+    -- 2) Projeta UMA vez por frame (ap?s assist/boost) para follow/estado/HUD
+    local aimForProjection = State.AimPointRawPredicted or State.AimPoint
+    if typeof(aimForProjection) == "Vector3" then
+        local vp2, onS, inF, sd = projectAimToScreen(aimForProjection)
+        State.AimViewportPos2 = vp2
+        State.AimViewportOnScreen = onS == true
+        State.AimViewportInFront = inF == true
+        State.TargetScreenDist = sd
+        State.TargetOnScreen = onS == true
+        State.TargetInFront = inF == true
+        State.TargetIsOffscreen = not (onS == true)
+    else
+        State.AimViewportPos2 = nil
+        State.AimViewportOnScreen = false
+        State.AimViewportInFront = false
+        State.TargetOnScreen = false
+        State.TargetInFront = false
+        State.TargetIsOffscreen = true
+    end
+
+    -- Cursor oculto enquanto aimbot ligado (spec: sem tremor/distra??o)
+    local wantHideCursor = (Config.Enabled == true)
     setCursorHidden(wantHideCursor)
 
-    if Config.Enabled and State.AimPoint then
+    -- Lock out M2 interference: enquanto aimbot ON + alvo travado, força MouseBehavior Default todo frame
+    -- (evita right-click hijack/lock do cursor). M2 só gira câmera livre quando aimbot OFF (LALT).
+    if Config.Enabled == true and State.Locked ~= nil then
+        pcall(function()
+            UIS.MouseBehavior = Enum.MouseBehavior.Default
+        end)
+    end
+
+    -- Mant?m Pulse-Snap ativo enquanto skill/combo estiver segurada (Z/X/C/V/F/R/M1) + 0.22s ap?s soltar (180Hz-safe)
+    if Config.Enabled and State.Locked then
+        local holdSnap = false
+        if UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then holdSnap = true end
+        local comboKeys = { Enum.KeyCode.Z, Enum.KeyCode.X, Enum.KeyCode.C, Enum.KeyCode.V, Enum.KeyCode.F, Enum.KeyCode.R }
+        for _, kc in ipairs(comboKeys) do
+            if UIS:IsKeyDown(kc) then
+                holdSnap = true
+                if kc == Enum.KeyCode.R then
+                    State.SoruSnapUntil = math.max(tonumber(State.SoruSnapUntil) or 0, nowClock() + 0.22)
+                end
+            end
+        end
+        if holdSnap then
+            State.SkillSnapUntil = math.max(tonumber(State.SkillSnapUntil) or 0, nowClock() + 0.10)
+            State.SkillSnapFrames = math.max(tonumber(State.SkillSnapFrames) or 0, 2) -- compat
+            State.PulseSnapFrames = math.max(tonumber(State.PulseSnapFrames) or 0, 2) -- compat
+        end
+    end
+
+    -- 3) Hard Lock 1:1 do cursor (usa proje??o j? atualizada pela c?mera final)
+    if Config.Enabled and (State.AimPointRawPredicted or State.AimPoint) then
         followTargetWithMouse(dt)
     else
         State.AimScreenPos = nil
         State.AimScreenDelta = nil
         State.AimScreenOnScreen = false
         State.AimScreenInFront = false
+        State.ManualMouseDeltaX = 0
+        State.ManualMouseDeltaY = 0
+        State.SubPixelX = 0
+        State.SubPixelY = 0
     end
 
+    -- Trigger M1 inteligente (opcional)
+    processTriggerM1()
+
+    updateFovCircle()
     updateAimIndicator()
     updateHighlight()
+
+    -- Pulse-Snap (Camada Interna): consome 1 frame (janela de 5 frames ap?s press/soltar M1/Z/X/C/V/F)
+    if (tonumber(State.PulseSnapFrames) or 0) > 0 then
+        State.PulseSnapFrames = math.max(0, (tonumber(State.PulseSnapFrames) or 0) - 1)
+    end
+    if (tonumber(State.SkillSnapFrames) or 0) > 0 then
+        State.SkillSnapFrames = math.max(0, (tonumber(State.SkillSnapFrames) or 0) - 1)
+    end
 
     State.HudAccum = (State.HudAccum or 0) + (dt or 0)
     if State.HudAccum >= 0.10 then
@@ -4766,14 +5935,13 @@ local function onStep(dt)
         updateHud()
     end
 end
-
 getCycleCandidates = function()
     local out = {}
     local myRoot = State.MyRoot
     if not myRoot then return out end
 
     for _, p in ipairs(Players:GetPlayers()) do
-        if p ~= LP and isAllowed(p) and not isInSafeZone(p) and isAlive(p) then
+        if p ~= LP and isAllowed(p) and not isInSafeZone(p) and isAlive(p) and (not hasForceField(p)) then
             local e = getParts(p)
             local rootPos = (e and e.root and e.root.Parent and e.root.Position) or nil
             if not rootPos and e and typeof(e.lastRootPos) == "Vector3" then
@@ -4843,8 +6011,7 @@ cycleTargetNext = function()
     State.LastVisibleAt = nowClock()
     State.LastValidAt = nowClock()
     State.LastSwitchAt = nowClock()
-    State.AimPoint = nil
-    State.SmoothedAimPoint = nil
+    resetTargetRuntimeState({ clearAim = true })
     State.SubPixelX = 0
     State.SubPixelY = 0
     State.ListDirty = true
@@ -4852,12 +6019,87 @@ cycleTargetNext = function()
 end
 
 local function bindInput()
+    -- Anti-Hand-Drift: captura delta manual do mouse f?sico e acumula para cancelar no pr?ximo mousemoverel
+    connect(UIS.InputChanged, function(input)
+        if State.Stopped then return end
+        if input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
+        if not Config.Enabled then return end
+        if not State.Locked then return end
+        -- M2 não pausa/override enquanto aimbot está ON (lock out M2 interference)
+
+        local d = input.Delta
+        if typeof(d) == "Vector3" or typeof(d) == "Vector2" then
+            State.ManualMouseDeltaX = (tonumber(State.ManualMouseDeltaX) or 0) + (tonumber(d.X) or 0)
+            State.ManualMouseDeltaY = (tonumber(State.ManualMouseDeltaY) or 0) + (tonumber(d.Y) or 0)
+        end
+    end)
+
+    -- + Pulse-Snap no SOLTAR (InputEnded) para combos/extenders carregados (M1/Z/X/C/V/F/R)
+    connect(UIS.InputEnded, function(input)
+        if State.Stopped then return end
+        local uType = input.UserInputType
+
+        -- M2: ignorado enquanto aimbot está ON (sem pause/override/interferência).
+        -- Rotação M2 só é livre quando aimbot OFF.
+
+        -- Pulse-Snap 1:1 no soltar (garante extenders/skills carregadas) + janela 0.22s (180Hz-safe)
+        if Config.Enabled and State.Locked then
+            if uType == Enum.UserInputType.MouseButton1 then
+                armPulseSnap(0.22)
+                return
+            end
+            if uType == Enum.UserInputType.Keyboard then
+                local key = input.KeyCode
+                if isComboKeyCode(key) then
+                    armPulseSnap(0.22)
+                    if key == Enum.KeyCode.R then
+                        State.SoruSnapUntil = math.max(tonumber(State.SoruSnapUntil) or 0, nowClock() + 0.22)
+                    end
+                end
+            end
+        end
+    end)
+
+    local function isComboKeyCode(keyCode)
+        return keyCode == Enum.KeyCode.Z or keyCode == Enum.KeyCode.X or keyCode == Enum.KeyCode.C
+            or keyCode == Enum.KeyCode.V or keyCode == Enum.KeyCode.F or keyCode == Enum.KeyCode.R
+    end
+
+    local function armPulseSnap(durationSec)
+        local now = nowClock()
+        local dur = tonumber(durationSec) or 0.22
+        local untilT = now + dur
+        State.SkillSnapUntil = math.max(tonumber(State.SkillSnapUntil) or 0, untilT)
+        State.PulseSnapFrames = math.max(tonumber(State.PulseSnapFrames) or 0, 2) -- compat
+        State.SkillSnapFrames = math.max(tonumber(State.SkillSnapFrames) or 0, 2) -- compat
+        State.SkillSnapAt = now
+    end
+
     connect(UIS.InputBegan, function(input, gpe)
         if State.Stopped then return end
+
+        local uType = input.UserInputType
+        -- M2: sem pause/override enquanto aimbot está ON. (Rotação M2 livre só quando aimbot OFF/LALT.)
+
         if gpe then return end
-        if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+
+        -- Combo Extender Pulse-Snap (press): M1/Z/X/C/V/F/R => snap 1:1 por timestamp real (180Hz-safe)
+        if uType == Enum.UserInputType.MouseButton1 then
+            if Config.Enabled and State.Locked then
+                armPulseSnap(0.22)
+            end
+            return
+        end
+
+        if uType ~= Enum.UserInputType.Keyboard then return end
 
         local key = input.KeyCode
+        if Config.Enabled and State.Locked and isComboKeyCode(key) then
+            armPulseSnap(0.22)
+            if key == Enum.KeyCode.R then
+                State.SoruSnapUntil = math.max(tonumber(State.SoruSnapUntil) or 0, nowClock() + 0.22)
+            end
+        end
 
         -- Captura de rebind (botao TROCAR: G no HUD)
         if State.WaitingForCycleBind then
@@ -4874,11 +6116,12 @@ local function bindInput()
         if key == Keybinds.Toggle then
             Config.Enabled = not Config.Enabled
             if not Config.Enabled then
-                State.AimPoint = nil
-                State.SmoothedAimPoint = nil
+                resetTargetRuntimeState({ clearAim = true })
+                clearHighlight()
                 setCursorHidden(false) -- regra: cursor só some com aimbot ativo
             end
             State.ListDirty = true
+            updateFovCircle()
             updateHud()
         elseif key == Keybinds.Menu then
             Config.HudOpen = not Config.HudOpen
@@ -4897,6 +6140,8 @@ local function bindInput()
                 local aimPos = e and getDynamicAimPoint(e) or nil
                 if aimPos then
                     State.AimPoint = aimPos
+                    State.AimPointRawPredicted = aimPos
+                    State.AimPointVisual = aimPos
                     State.LastKnownAimPos = aimPos
                     State.LastKnownAimAt = nowClock()
                     State.LastKnownAimPlayer = chosen
@@ -4904,48 +6149,29 @@ local function bindInput()
             end
             refreshPlayerList(true)
             updateHud()
+
         else
-            -- Auto slot rapido pela sequencia real do usuario: 1 soco, 2 fruta, 3 sword, 4 gun
-            if Config.AutoSlotAdapt and tostring(Config.WeaponMode or "auto") == "auto" then
-                local slotByKey = nil
-                if key == Enum.KeyCode.One or key == Enum.KeyCode.KeypadOne then
-                    slotByKey = "melee"
-                elseif key == Enum.KeyCode.Two or key == Enum.KeyCode.KeypadTwo then
-                    slotByKey = "fruit"
-                elseif key == Enum.KeyCode.Three or key == Enum.KeyCode.KeypadThree then
-                    slotByKey = "sword"
-                elseif key == Enum.KeyCode.Four or key == Enum.KeyCode.KeypadFour then
-                    slotByKey = "gun"
-                end
+            -- Troca r?pida 1-4: aplica imediatamente (0ms) a bal?stica do slot (sem esperar tool, sem mudar cor global)
+            local slotByKey = nil
+            if key == Enum.KeyCode.One or key == Enum.KeyCode.KeypadOne then
+                slotByKey = "melee"
+            elseif key == Enum.KeyCode.Two or key == Enum.KeyCode.KeypadTwo then
+                slotByKey = "fruit"
+            elseif key == Enum.KeyCode.Three or key == Enum.KeyCode.KeypadThree then
+                slotByKey = "sword"
+            elseif key == Enum.KeyCode.Four or key == Enum.KeyCode.KeypadFour then
+                slotByKey = "gun"
+            end
 
-                if slotByKey then
-                    local equipped = getEquippedTool()
-                    local equippedType = "none"
-                    if equipped then
-                        equippedType = select(1, inferToolType(equipped))
-                    end
-
-                    local currentActive = (equippedType ~= "none") and equippedType or tostring(State.CurrentSlotType or "none")
-                    if equipped and currentActive == slotByKey then
-                        -- provavelmente desequipando o slot atual (toggle do mesmo slot)
-                        State.SlotHint = nil
-                        State.SlotHintAt = 0
-                        State.CurrentSlotType = "none"
-                        State.CurrentSlotName = "NONE"
-                        applyAimPreset("none")
-                        State.ListDirty = true
-                        updateHud()
-                    else
-                        -- equipando/trocando para slot
-                        State.SlotHint = slotByKey
-                        State.SlotHintAt = nowClock()
-                        State.CurrentSlotType = slotByKey
-                        State.CurrentSlotName = string.upper(slotByKey)
-                        applyAimPreset(slotByKey)
-                        State.ListDirty = true
-                        updateHud()
-                    end
-                end
+            if slotByKey then
+                State.SlotHint = slotByKey
+                State.SlotHintAt = nowClock()
+                State.CurrentSlotType = slotByKey
+                State.CurrentSlotName = string.upper(slotByKey)
+                State.LastActiveSlotType = slotByKey
+                applyAimPreset(slotByKey) -- bal?stica/predi??o do slot (n?o altera cor global)
+                State.ListDirty = true
+                updateHud()
             end
         end
     end)
@@ -4999,8 +6225,14 @@ local function destroy()
         pcall(function() State.AimDotGui:Destroy() end)
         State.AimDotGui = nil
     end
+    if State.FovCircleGui then
+        pcall(function() State.FovCircleGui:Destroy() end)
+        State.FovCircleGui = nil
+    end
     State.AimDot = nil
     State.CursorDot = nil
+    State.FovCircle = nil
+    State.FovCircleStroke = nil
 
     if type(hookmetamethod) == "function" then
         if oldNamecall then
@@ -5051,7 +6283,7 @@ env.SOFIA = {
 }
 
 print("[SOFIA] Carregado com sucesso.")
-print("[SOFIA] LAlt: liga/desliga | G: trocar alvo | RCtrl: menu | Delete: panic")
+print("[SOFIA] LAlt: liga/desliga | G: trocar alvo | Trigger M1: HUD | RCtrl: menu | Delete: panic")
 print("[SOFIA] HUD: lista de jogadores para permitir/bloquear + LOCK manual por alvo.")
 print("[SOFIA] MouseMoveRel=" .. tostring(State.MouseMoveRelName or (_detRel and "function(anon)" or "nil")) .. " | MouseMoveAbs=" .. tostring(State.MouseMoveAbsName or (_detAbs and "function(anon)" or "nil")))
 

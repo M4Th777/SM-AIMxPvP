@@ -2297,6 +2297,7 @@ local function setCurrentTarget(info)
         State.LastVisibleAt = info.visible and nowClock() or 0
         State.LastValidAt = nowClock()
         State.SmoothedAimPoint = nil
+        State.CameraSmoothedTarget = nil
         State.LastKnownAimPos = nil
         State.LastKnownAimAt = 0
         -- Reset runtime por troca de alvo (evita vazar snap/AOE/invuln do alvo anterior)
@@ -2629,14 +2630,13 @@ local function resetTargetRuntimeState(opts)
     State.TargetAirborne = false
     State.TargetInvulnerable = false
     State.TargetInvulnReason = nil
-    State.ManualMouseDeltaX = 0
-    State.ManualMouseDeltaY = 0
     State.CameraAssistResumeAt = 0
     if opts.clearAim then
         State.AimPoint = nil
         State.AimPointRawPredicted = nil
         State.AimPointVisual = nil
         State.SmoothedAimPoint = nil
+        State.CameraSmoothedTarget = nil
         State.LastAimPointAt = 0
         State.SubPixelX = 0
         State.SubPixelY = 0
@@ -3432,7 +3432,7 @@ local function applyCameraLock(dt)
     local want = goal.Unit
 
     if mode == "assist" then
-        -- Camada Externa (Círculo): framing adaptativo (Vitruvian) por distância/elevação.
+        -- Camada Externa (Círculo): framing adaptativo (Vitruvian) + rampa elástica progressiva (180Hz)
         local vs = cam.ViewportSize or Vector2.new(1280, 720)
         local center = Vector2.new(vs.X * 0.5, vs.Y * 0.5)
         local fovR = tonumber(Config.FovRadius) or 240
@@ -3447,33 +3447,58 @@ local function applyCameraLock(dt)
 
         local comfortRatio = tightFraming and 0.45 or 0.70
         local comfortR = fovR * comfortRatio
+        local deadzoneR = comfortR * 0.25 -- micro-zona neutra central (zero tremor)
+        local baseSpeed = tightFraming and 14 or 10
 
         local vp = cam:WorldToViewportPoint(aimPoint)
         local inFront = (typeof(vp) == "Vector3") and (vp.Z > 0)
         local onScreen = inFront and (vp.X >= 0 and vp.X <= vs.X and vp.Y >= 0 and vp.Y <= vs.Y)
-        local distPx = math.huge
+        local distFromCenter = math.huge
         if inFront then
-            local screenPos = Vector2.new(vp.X, vp.Y)
-            local dx = screenPos.X - center.X
-            local dy = screenPos.Y - center.Y
-            distPx = sqrt(dx * dx + dy * dy)
-            if onScreen and distPx <= comfortR then
-                return false -- dentro da zona de conforto: zero tremor
-            end
+            local dxs = vp.X - center.X
+            local dys = vp.Y - center.Y
+            distFromCenter = sqrt(dxs * dxs + dys * dys)
         end
 
-        -- Close/Mid (<120) ou High Elevation: 45% + alpha 16 (framing apertado, upper-center sweet spot)
-        -- Long Range (>=120): 70% (panorâmico estável). Alpha 16 para retorno suave/responsivo.
-        local cur = cam.CFrame.LookVector
-        local alpha = 1 - math.exp(-16 * dtClamped)
-        alpha = clamp(alpha, 0, 1)
+        -- Filtro exclusivo para a VISÃO da câmera (cursor continua 100% raw/predicted)
+        local targetOffscreen = (not onScreen)
+        local smoothGain = targetOffscreen and -20 or -26
+        local camSmoothAlpha = 1 - math.exp(smoothGain * dtClamped)
+        camSmoothAlpha = clamp(camSmoothAlpha, 0, 1)
+        local prevCamTgt = State.CameraSmoothedTarget
+        if typeof(prevCamTgt) ~= "Vector3" then
+            State.CameraSmoothedTarget = aimPoint
+        else
+            State.CameraSmoothedTarget = prevCamTgt:Lerp(aimPoint, camSmoothAlpha)
+        end
+        local camAimPoint = State.CameraSmoothedTarget or aimPoint
 
-        local lookTarget = aimPoint
+        -- Zona neutra central: zero tremor
+        if onScreen and distFromCenter <= deadzoneR then
+            return false
+        end
+
+        -- Rampa elástica progressiva quadrática (fim do tranco na borda)
+        local t = 0
+        if inFront then
+            t = clamp((distFromCenter - deadzoneR) / math.max(comfortR - deadzoneR, 1), 0, 1.5)
+            -- dentro do comfort (entre deadzone e comfortR) aplica rampa suave; fora sobe até 1.5
+        else
+            -- behind camera: força retorno rápido
+            t = 1.25
+        end
+
+        local alpha = 1 - math.exp(-(baseSpeed * (t * t)) * dtClamped)
+        alpha = clamp(alpha, 0, 1)
+        if alpha <= 0 then return false end
+
+        local cur = cam.CFrame.LookVector
+        local lookTarget = camAimPoint
         if tightFraming then
             -- upper-center sweet spot: mira ligeiramente abaixo do alvo => alvo fica mais alto na tela
-            local distToAim = (aimPoint - pos).Magnitude
+            local distToAim = (camAimPoint - pos).Magnitude
             local upBias = clamp(distToAim * 0.05, 1.0, 5.5)
-            lookTarget = aimPoint - Vector3.new(0, upBias, 0)
+            lookTarget = camAimPoint - Vector3.new(0, upBias, 0)
         end
 
         local goal2 = (lookTarget - pos)
@@ -3596,26 +3621,7 @@ local function resolveMouseMoveRel()
 end
 
 local function resolveMouseMoveAbs()
-    local env = (type(getgenv) == "function" and getgenv()) or nil
-    local named = {
-        {name = "mousemoveabs", fn = type(mousemoveabs) == "function" and mousemoveabs or nil},
-        {name = "mouse_move_abs", fn = type(mouse_move_abs) == "function" and mouse_move_abs or nil},
-        {name = "getgenv().mousemoveabs", fn = env and type(env.mousemoveabs) == "function" and env.mousemoveabs or nil},
-        {name = "getgenv().mouse_move_abs", fn = env and type(env.mouse_move_abs) == "function" and env.mouse_move_abs or nil},
-        {name = "_G.mousemoveabs", fn = type(_G) == "table" and type(rawget(_G, "mousemoveabs")) == "function" and rawget(_G, "mousemoveabs") or nil},
-        {name = "_G.mouse_move_abs", fn = type(_G) == "table" and type(rawget(_G, "mouse_move_abs")) == "function" and rawget(_G, "mouse_move_abs") or nil},
-    }
-    for _, item in ipairs(named) do
-        if type(item.fn) == "function" then
-            if State then State.MouseMoveAbsName = item.name end
-            return item.fn
-        end
-    end
-    local inputLib = (type(Input) == "table" and Input) or (env and type(env.Input) == "table" and env.Input) or nil
-    if inputLib and type(inputLib.MoveMouseAbs) == "function" then
-        if State then State.MouseMoveAbsName = "Input.MoveMouseAbs" end
-        return function(x, y) return inputLib.MoveMouseAbs(x, y) end
-    end
+    -- Removido: mousemoveabs n?o ? usado (causava invers?o/coords incompat?veis). Follow usa mousemoverel exclusivo.
     if State then State.MouseMoveAbsName = nil end
     return nil
 end
@@ -3715,7 +3721,7 @@ end
 local function followTargetWithMouse(dt)
     -- M2: sem interfer?ncia enquanto aimbot est? ON (tracking cont?nuo). M2 livre s? quando aimbot OFF.
     if not Config.Enabled then return end
-    local m2Down = false
+    if State.Locked == nil then return end
     -- (sem pause/override por M2 quando Config.Enabled == true)
 
     local followEnabled = (Config.MouseFollowTarget == true) or (Config.FollowCursor == true)
@@ -3733,12 +3739,10 @@ local function followTargetWithMouse(dt)
     end
 
     local moveRel = State.MouseMoveRelFn
-    local moveAbs = State.MouseMoveAbsFn
-    if type(moveRel) ~= "function" and type(moveAbs) ~= "function" then
-        moveRel, moveAbs = refreshMouseMoveCache(false)
+    if type(moveRel) ~= "function" then
+        moveRel = refreshMouseMoveCache(false)
     end
     State.DebugMoveRel = (type(moveRel) == "function")
-    State.DebugMoveAbs = (type(moveAbs) == "function")
 
     -- Reutiliza proje??o calculada no onStep quando dispon?vel (evita projetar 2x no mesmo frame)
     local targetPos = State.AimViewportPos2
@@ -3779,8 +3783,8 @@ local function followTargetWithMouse(dt)
     State.AimScreenOnScreen = onScreenBool
     State.AimScreenInFront = inFront
 
-    -- Sem fun??o de movimento: mant?m apenas dot/estado visual.
-    if type(moveRel) ~= "function" and type(moveAbs) ~= "function" then
+    -- Sem mousemoverel: não mover cursor (exclusivamente mousemoverel, sem mousemoveabs).
+    if type(moveRel) ~= "function" then
         State.SubPixelX = 0
         State.SubPixelY = 0
         State.AimScreenDelta = nil
@@ -3839,45 +3843,29 @@ local function followTargetWithMouse(dt)
     State.CamRotCompX = camRotCompX
     State.CamRotCompY = camRotCompY
 
+    -- Trava estrita anti-espelhamento: ANTES de calcular dx/dy ou mover o mouse.
+    -- Se vp.Z <= 0 / não está na frente da câmera, retorna sem mover (evita projeção espelhada jogar cursor para trás).
+    local _camNowCF = cam.CFrame
+    local _toAim = aimPoint - _camNowCF.Position
+    local _vpZ = _camNowCF.LookVector:Dot(_toAim)
+    if not (_vpZ > 0 and inFront == true) then
+        State.SubPixelX = 0
+        State.SubPixelY = 0
+        State.AimScreenDelta = nil
+        State.LastFollowCamCFrame = curCamCF
+        return
+    end
+
     local dx = targetScreenPos.X - currentMousePos.X
     local dy = targetScreenPos.Y - currentMousePos.Y
 
-    -- Cancelamento ativo de delta manual (Anti-Hand-Drift): captura/subtrai delta f?sico da m?o
-    -- no pr?ximo passo de mousemoverel para eliminar "briga" m?o x aimbot.
-    local mdx = tonumber(State.ManualMouseDeltaX) or 0
-    local mdy = tonumber(State.ManualMouseDeltaY) or 0
-    State.ManualMouseDeltaX = 0
-    State.ManualMouseDeltaY = 0
-    if (mdx ~= 0 or mdy ~= 0) and Config.Enabled and State.Locked and (not m2Down) then
-        -- Se a posi??o real do cursor j? refletiu o delta manual, dx j? compensa (sinais opostos) => n?o dobrar.
-        -- Caso contr?rio, subtrai o delta manual do pr?ximo passo de mousemoverel.
-        local adjX = mdx
-        local adjY = mdy
-        if (dx ~= 0) and ((dx > 0) ~= (mdx > 0)) then adjX = 0 end
-        if (dy ~= 0) and ((dy > 0) ~= (mdy > 0)) then adjY = 0 end
-        dx = dx - adjX
-        dy = dy - adjY
-    end
-
-    -- dx/dy incluem rota??o de c?mera + compensa??o ativa de delta manual (anti-hand-drift).
-    -- Enviamos esse delta total integralmente ao mousemoverel.
+    -- Malha fechada 1:1 (180Hz): mede posição REAL do cursor (GetMouseLocation) vs centro do alvo projetado
+    -- e aplica mousemoverel EXCLUSIVO (alpha=1.0, deadzone=0, acumulador sub-pixel). Sem mousemoveabs e sem
+    -- subtração de delta manual (evita inversão/loop e coords incompatíveis).
     State.AimScreenDelta = Vector2.new(dx, dy)
 
     local now = nowClock()
 
-    -- Se alvo est? atr?s da c?mera/off-front, n?o mover mouse por posi??o stale; Camera Assist gira de volta.
-    if not (State.AimViewportInFront == true or State.AimScreenInFront == true) then
-        State.SubPixelX = 0
-        State.SubPixelY = 0
-        State.ManualMouseDeltaX = 0
-        State.ManualMouseDeltaY = 0
-        State.LastMouseMoveAt = now
-        return
-    end
-
-    -- Rastreamento cont?nuo (Hard Lock 1:1): move o cursor REAL a cada frame (RenderStepped ~180Hz)
-    -- enquanto Config.Enabled e alvo v?lido travado (M2 n?o pressionado). Sem gate de pulse-snap.
-    -- Deadzone 0px, alpha 1.0, delta total imediato (acumulador sub-pixel) para grudar 100% no alvo.
     if dx ~= 0 or dy ~= 0 then
         State.SubPixelX = (tonumber(State.SubPixelX) or 0) + dx
         State.SubPixelY = (tonumber(State.SubPixelY) or 0) + dy
@@ -3889,16 +3877,8 @@ local function followTargetWithMouse(dt)
 
         if stepX ~= 0 or stepY ~= 0 then
             State.LastMouseMoveAt = now
-            -- Movimento relativo preferido (mais confi?vel para "grudar" no alvo)
             if type(moveRel) == "function" then
                 pcall(moveRel, stepX, stepY)
-                return
-            end
-            -- Fallback absoluto (se existir) - coords em espa?o de tela (GetMouseLocation)
-            if type(moveAbs) == "function" then
-                local absX = currentMousePos.X + stepX
-                local absY = currentMousePos.Y + stepY
-                pcall(moveAbs, round(absX), round(absY))
             end
             return
         end
@@ -4443,7 +4423,7 @@ updateHud = function()
     end
 
     if hud.FovRingBtn then
-        local m = tostring(Config.FovCircleMode or "off_only"):lower()
+        local m = tostring(Config.FovCircleMode or "always"):lower()
         if m == "always" or m == "sempre" then
             hud.FovRingBtn.Text = "ANEL FOV: SEMPRE"
             hud.FovRingBtn.TextColor3 = K.ok
@@ -5294,7 +5274,7 @@ createHud = function()
     end)
 
     fovRingBtn.MouseButton1Click:Connect(function()
-        local m = tostring(Config.FovCircleMode or "off_only"):lower()
+        local m = tostring(Config.FovCircleMode or "always"):lower()
         if m == "always" or m == "sempre" then
             Config.FovCircleMode = "hide"
         elseif m == "hide" or m == "off" then
@@ -5698,6 +5678,7 @@ local function onStep(dt)
         State.AimPointRawPredicted = nil
         State.AimPointVisual = nil
         State.SmoothedAimPoint = nil
+        State.CameraSmoothedTarget = nil
         State.AimScreenPos = nil
         State.AimScreenDelta = nil
         State.AimScreenOnScreen = false
@@ -5732,6 +5713,7 @@ local function onStep(dt)
         State.AimPointRawPredicted = nil
         State.AimPointVisual = nil
         State.SmoothedAimPoint = nil
+        State.CameraSmoothedTarget = nil
         State.AimScreenPos = nil
         State.AimScreenDelta = nil
         State.AimScreenOnScreen = false
@@ -5825,6 +5807,7 @@ local function onStep(dt)
                     State.AimPointRawPredicted = nil
                     State.AimPointVisual = nil
                     State.SmoothedAimPoint = nil
+                    State.CameraSmoothedTarget = nil
                 end
             end
         end
@@ -5834,6 +5817,7 @@ local function onStep(dt)
             State.AimPointRawPredicted = nil
             State.AimPointVisual = nil
             State.SmoothedAimPoint = nil
+            State.CameraSmoothedTarget = nil
         end
         State.TargetOnScreen = false
         State.TargetInFront = false
@@ -5872,9 +5856,9 @@ local function onStep(dt)
     local wantHideCursor = (Config.Enabled == true)
     setCursorHidden(wantHideCursor)
 
-    -- Lock out M2 interference: enquanto aimbot ON + alvo travado, força MouseBehavior Default todo frame
-    -- (evita right-click hijack/lock do cursor). M2 só gira câmera livre quando aimbot OFF (LALT).
-    if Config.Enabled == true and State.Locked ~= nil then
+    -- Lock out M2 interference: enquanto aimbot ON, força MouseBehavior Default todo frame
+    -- (M2 bloqueado/sem hijack do cursor). M2 só gira câmera livre quando aimbot OFF (LALT).
+    if Config.Enabled == true then
         pcall(function()
             UIS.MouseBehavior = Enum.MouseBehavior.Default
         end)
@@ -5901,17 +5885,16 @@ local function onStep(dt)
     end
 
     -- 3) Hard Lock 1:1 do cursor (usa proje??o j? atualizada pela c?mera final)
-    if Config.Enabled and (State.AimPointRawPredicted or State.AimPoint) then
+    if Config.Enabled and State.Locked ~= nil and (State.AimPointRawPredicted or State.AimPoint) then
         followTargetWithMouse(dt)
     else
         State.AimScreenPos = nil
         State.AimScreenDelta = nil
         State.AimScreenOnScreen = false
         State.AimScreenInFront = false
-        State.ManualMouseDeltaX = 0
-        State.ManualMouseDeltaY = 0
         State.SubPixelX = 0
         State.SubPixelY = 0
+        State.CameraSmoothedTarget = nil
     end
 
     -- Trigger M1 inteligente (opcional)
@@ -6020,19 +6003,9 @@ end
 
 local function bindInput()
     -- Anti-Hand-Drift: captura delta manual do mouse f?sico e acumula para cancelar no pr?ximo mousemoverel
-    connect(UIS.InputChanged, function(input)
-        if State.Stopped then return end
-        if input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
-        if not Config.Enabled then return end
-        if not State.Locked then return end
-        -- M2 não pausa/override enquanto aimbot está ON (lock out M2 interference)
-
-        local d = input.Delta
-        if typeof(d) == "Vector3" or typeof(d) == "Vector2" then
-            State.ManualMouseDeltaX = (tonumber(State.ManualMouseDeltaX) or 0) + (tonumber(d.X) or 0)
-            State.ManualMouseDeltaY = (tonumber(State.ManualMouseDeltaY) or 0) + (tonumber(d.Y) or 0)
-        end
-    end)
+    -- (InputChanged mouse delta: REMOVIDO)
+    -- mousemoverel é malha fechada 1:1 via GetMouseLocation() a cada frame; capturar/subtrair delta
+    -- causava inversão/loop porque mousemoverel também dispara InputChanged.
 
     -- + Pulse-Snap no SOLTAR (InputEnded) para combos/extenders carregados (M1/Z/X/C/V/F/R)
     connect(UIS.InputEnded, function(input)

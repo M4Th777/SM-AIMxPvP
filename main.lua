@@ -8,6 +8,71 @@ local BOOT_OK, BOOT_ERR = pcall(function()
 local Players      = game:GetService("Players")
 local RunService   = game:GetService("RunService")
 local UIS          = game:GetService("UserInputService")
+local function getRestoreMouseSensitivity()
+    local okUGS, ugs = pcall(function()
+        return UserSettings():GetService("UserGameSettings")
+    end)
+    if okUGS and ugs then
+        local okSens, sens = pcall(function() return ugs.MouseSensitivity end)
+        if okSens and type(sens) == "number" and sens > 0.01 then
+            return sens
+        end
+    end
+    return 0.2
+end
+
+local function restoreCameraTypeAndSubject()
+    pcall(function()
+        local cam = Workspace.CurrentCamera
+        if cam and cam.CameraType ~= Enum.CameraType.Custom then
+            cam.CameraType = Enum.CameraType.Custom
+        end
+        local hum = LP.Character and LP.Character:FindFirstChildOfClass("Humanoid")
+        if hum and cam and cam.CameraSubject ~= hum then
+            cam.CameraSubject = hum
+        end
+    end)
+end
+
+local function forceCameraSensitivityResetPulse()
+    -- Pulso ?NICO de reset for?ado (transi??o ON->OFF / destroy).
+    -- N?o chamar no onStep enquanto OFF.
+    pcall(function()
+        UIS.MouseBehavior = Enum.MouseBehavior.Default
+        UIS.MouseIconEnabled = true
+
+        local ugsOk, ugs = pcall(function() return UserSettings():GetService("UserGameSettings") end)
+        local targetSens = 0.2
+        if ugsOk and ugs then
+            local okS, s = pcall(function() return ugs.MouseSensitivity end)
+            if okS and type(s) == "number" and s > 0.01 then
+                targetSens = s
+            end
+        end
+        UIS.MouseDeltaSensitivity = targetSens
+
+        -- Pulso r?pido para for?ar o CameraController do Roblox a destravar o M2
+        local cam = Workspace.CurrentCamera
+        if cam then
+            cam.CameraType = Enum.CameraType.Scriptable
+            task.defer(function()
+                pcall(function()
+                    local cam2 = Workspace.CurrentCamera or cam
+                    if cam2 then
+                        cam2.CameraType = Enum.CameraType.Custom
+                        local hum = LP.Character and LP.Character:FindFirstChildOfClass("Humanoid")
+                        if hum then cam2.CameraSubject = hum end
+                    end
+                end)
+            end)
+        end
+    end)
+end
+
+local function restoreNormalMouseAndCamera()
+    -- Mant?m compatibilidade com chamadas existentes; usa o pulso/reset seguro.
+    forceCameraSensitivityResetPulse()
+end
 local Workspace    = game:GetService("Workspace")
 local Stats        = game:GetService("Stats")
 local GuiService   = game:GetService("GuiService")
@@ -100,7 +165,7 @@ local Config = {
 
     -- Prioridade (FOV / distancia / vida)
     FovEnabled = true,        -- FOV cir?rgico l?gico (filtro de aquisi??o autom?tica)
-    FovRadius = 240,          -- px (raio do FOV a partir do centro da tela) - bot?o: 160/240/330
+    FovRadius = 115,          -- px (raio do FOV de aquisi??o) - ciclo: 85[ULTRA] / 115[CIR?RGICO] / 180[A?REO] / OFF
     FovCircleMode = "always", -- "always" (padr?o: anel ativo no centro) | "off_only" | "hide" (anel visual; limite l?gico independe)
     MaxAcquireFOV = 420,      -- px para aceitar alvo novo (scoring interno)
     MaxKeepFOV = 1800,        -- px para manter alvo atual (bem maior = sticky)
@@ -164,6 +229,13 @@ local Config = {
     MouseMoveCooldown = 0, -- 0 = mover em todos os frames do RenderStepped
     MouseMoveFastGain = 85, -- ganho exponencial do follow
     MouseMoveSnapDistance = 3, -- <= px aplica 1:1
+
+    -- Mobilidade (PvP) - ativa somente quando Config.Enabled == true (LALT ON)
+    SpeedBoostEnabled = true,   -- SPEED 1.77X: ON por padr?o
+    SpeedMultiplier   = 1.77,   -- 1.77x WalkSpeed (deslocamento extra por dt)
+    DashBoostEnabled  = true,   -- DASH+: ON por padr?o
+    DashBoostSpeed    = 125,    -- impulso horizontal (maior que Mink)
+    DashBoostDuration = 0.22,   -- segundos
 
     -- Trigger M1 (opcional) - ON por padr?o (toggle s? no HUD; sem bind no T)
     TriggerEnabled = true,
@@ -270,6 +342,10 @@ local State = {
     SubPixelY = 0,
     SlotHint = nil,      -- hint por tecla 1-4 (melee/fruit/sword/gun)
     SlotHintAt = 0,
+
+    -- Mobilidade (Dash+)
+    DashActiveUntil = 0,
+    DashDir = nil,
 
     -- Persistência / 360 tracking
     LastKnownAimPos = nil,
@@ -1931,11 +2007,12 @@ local function doTriggerClick()
     return did
 end
 
+local getTargetSilhouetteRect -- forward decl (definida ap?s setup; usada por trigger/FOV)
+
 local function processTriggerM1()
     if not (Config.Enabled and Config.TriggerEnabled) then return end
     if State.Stopped then return end
     if not State.Locked or not (State.AimPointRawPredicted or State.AimPoint) then return end
-    if Config.TriggerRequireOnScreen ~= false and State.AimScreenInFront ~= true then return end
 
     local target = State.Locked
     if not isAllowed(target) or not isAlive(target) then return end
@@ -1971,16 +2048,51 @@ local function processTriggerM1()
     local cd = tonumber(Config.TriggerCooldown) or 0.08
     if (now - (tonumber(State.LastTriggerAt) or 0)) < cd then return end
 
-    -- Dist?ncia do cursor real at? o ponto de mira projetado (alvo) na tela
-    local mousePos = getRawMouseLocation()
-    local aimScreen = State.AimScreenPos
-    if typeof(mousePos) ~= "Vector2" or typeof(aimScreen) ~= "Vector2" then return end
+    -- TRIGGER M1 na ?rea da Silhueta (LockCenter = centro da tela = ponto de disparo):
+    -- dispara quando o centro da tela est? dentro da caixa/silhueta 2D projetada do jogador.
+    local cam = State.Camera or Workspace.CurrentCamera
+    local rect = State.FovSilhouetteRect
+    if not (rect and rect.visible) and type(getTargetSilhouetteRect) == "function" then
+        rect = getTargetSilhouetteRect(target)
+    end
 
-    local dx = mousePos.X - aimScreen.X
-    local dy = mousePos.Y - aimScreen.Y
-    local pixelDist = sqrt(dx * dx + dy * dy)
-    local maxPx = tonumber(Config.TriggerMaxPixelRadius) or 14
-    if pixelDist > maxPx then return end
+    local centerX, centerY
+    if cam then
+        local vs = cam.ViewportSize
+        local inset = getGuiInsetVec()
+        centerX = (vs.X * 0.5)
+        centerY = (vs.Y * 0.5)
+        -- (centro real da viewport; LockCenter for?a o cursor aqui)
+        _ = inset
+    else
+        local mp = getRawMouseLocation()
+        if typeof(mp) == "Vector2" then
+            centerX, centerY = mp.X, mp.Y
+        end
+    end
+
+    local inSilhouette = false
+    if rect and rect.visible and type(centerX) == "number" and type(centerY) == "number" then
+        inSilhouette = (centerX >= rect.xMin and centerX <= rect.xMax and centerY >= rect.yMin and centerY <= rect.yMax)
+    end
+
+    -- Fallback (sem ret?ngulo projetado): usa dist?ncia do centro/cursor ao ponto de mira projetado
+    if not inSilhouette then
+        if Config.TriggerRequireOnScreen ~= false and State.AimScreenInFront ~= true then return end
+        local mousePos = (Config.Enabled == true and State.Locked ~= nil and cam)
+            and Vector2.new((cam.ViewportSize.X * 0.5), (cam.ViewportSize.Y * 0.5))
+            or getRawMouseLocation()
+        local aimScreen = State.AimScreenPos
+        if typeof(mousePos) ~= "Vector2" or typeof(aimScreen) ~= "Vector2" then return end
+        local dx = mousePos.X - aimScreen.X
+        local dy = mousePos.Y - aimScreen.Y
+        local pixelDist = sqrt(dx * dx + dy * dy)
+        local maxPx = tonumber(Config.TriggerMaxPixelRadius) or 14
+        if pixelDist > maxPx then return end
+        inSilhouette = true
+    end
+
+    if not inSilhouette then return end
 
     State.LastTriggerAt = now
     doTriggerClick()
@@ -2048,7 +2160,7 @@ local function scoreTarget(p, isCurrent)
     -- FOV Cir?rgico (aquisi??o autom?tica): restringe candidatos novos ao raio do FOV a partir do centro da tela.
     -- Manual lock (isCurrent/manual) e fluxos manuais (G/lista) n?o passam por aqui como candidato novo.
     if (not isCurrent) and (Config.FovEnabled ~= false) then
-        local fovR = tonumber(Config.FovRadius) or 240
+        local fovR = tonumber(Config.FovRadius) or 115
         if fovR > 0 then
             local cam = State.Camera or Workspace.CurrentCamera
             if cam and typeof(aimPos) == "Vector3" then
@@ -3398,8 +3510,7 @@ local function getCameraLockMode()
 end
 
 local function applyCameraLock(dt)
-    local mode = getCameraLockMode()
-    if mode == "off" then return false end
+    if not Config.Enabled then return false end
 
     local aimPoint = State.AimPointRawPredicted or State.AimPoint
     if not aimPoint then return false end
@@ -3409,16 +3520,37 @@ local function applyCameraLock(dt)
     local now = nowClock()
     local dtClamped = clamp(tonumber(dt) or (1 / 60), 0.001, 0.1)
 
-    -- Prioridade total ao jogador (M2 / setas): pausa instant?nea e retoma 0.1s ap?s soltar
-    local userControlling = false
-    -- M2 NÃO pausa/override quando aimbot está ON (lock out M2 interference).
-    -- Rotação por M2 só é livre quando aimbot está OFF (LALT) — e neste estado onStep já não chama assist.
+    local pos = cam.CFrame.Position
+    local goal = (aimPoint - pos)
+    if goal.Magnitude < 1e-4 then return false end
+    local want = goal.Unit
+
+    -- Modo Trava Nativa Tripla / C?mera Teleguiada Suave:
+    -- quando ON + alvo v?lido travado, alinha o CENTRO da vis?o diretamente ao ponto futuro predito.
+    -- (LockCenter torna o centro da tela o ponto de disparo; mousemoverel ? desativado nesse modo.)
+    local lockedTarget = State.Locked
+    local nativeLockActive = (Config.Enabled == true) and (lockedTarget ~= nil)
+
+    if nativeLockActive then
+        -- Snap de disparo (M1/Z/X/C/V/F/R): durante SkillSnapUntil (0.22s) ganho maior para cravar no instante do ataque.
+        local snapActive = (tonumber(State.SkillSnapUntil) or 0) > now
+        local speed = snapActive and -36 or -18
+        local alpha = 1 - math.exp(speed * dtClamped)
+        alpha = clamp(alpha, 0, 1)
+
+        local cur = cam.CFrame.LookVector
+        local newLook = cur:Lerp(want, alpha)
+        if newLook.Magnitude < 1e-4 then newLook = want end
+        cam.CFrame = CFrame.lookAt(pos, pos + newLook.Unit)
+        State.Camera = cam
+        return true
+    end
+
+    -- Setas Left/Right: pausa assist/c?mera teleguiada brevemente (controle manual de giro) (somente sem trava nativa)
     local leftDown, rightDown = false, false
     pcall(function() leftDown = UIS:IsKeyDown(Enum.KeyCode.Left) end)
     pcall(function() rightDown = UIS:IsKeyDown(Enum.KeyCode.Right) end)
-    if leftDown or rightDown then userControlling = true end
-
-    if userControlling then
+    if leftDown or rightDown then
         State.CameraAssistResumeAt = now + 0.1
         return false
     end
@@ -3426,17 +3558,15 @@ local function applyCameraLock(dt)
         return false
     end
 
-    local pos = cam.CFrame.Position
-    local goal = (aimPoint - pos)
-    if goal.Magnitude < 1e-4 then return false end
-    local want = goal.Unit
+    -- Fallback (sem alvo travado): respeita CameraLockMode (assist/lock/off)
+    local mode = getCameraLockMode()
+    if mode == "off" then return false end
 
     if mode == "assist" then
-        -- Camada Externa (Círculo): framing adaptativo (Vitruvian) + rampa elástica progressiva (180Hz)
         local vs = cam.ViewportSize or Vector2.new(1280, 720)
         local center = Vector2.new(vs.X * 0.5, vs.Y * 0.5)
-        local fovR = tonumber(Config.FovRadius) or 240
-        if fovR < 30 then fovR = 240 end
+        local fovR = tonumber(Config.FovRadius) or 115
+        if fovR < 30 then fovR = 115 end
 
         local dist3D = tonumber(State.TargetDist) or ((State.MyRoot and (aimPoint - State.MyRoot.Position).Magnitude) or 9999)
         local myY = (State.MyRoot and State.MyRoot.Position.Y) or (pos.Y)
@@ -3447,7 +3577,7 @@ local function applyCameraLock(dt)
 
         local comfortRatio = tightFraming and 0.45 or 0.70
         local comfortR = fovR * comfortRatio
-        local deadzoneR = comfortR * 0.25 -- micro-zona neutra central (zero tremor)
+        local deadzoneR = comfortR * 0.25
         local baseSpeed = tightFraming and 14 or 10
 
         local vp = cam:WorldToViewportPoint(aimPoint)
@@ -3460,7 +3590,6 @@ local function applyCameraLock(dt)
             distFromCenter = sqrt(dxs * dxs + dys * dys)
         end
 
-        -- Filtro exclusivo para a VISÃO da câmera (cursor continua 100% raw/predicted)
         local targetOffscreen = (not onScreen)
         local smoothGain = targetOffscreen and -20 or -26
         local camSmoothAlpha = 1 - math.exp(smoothGain * dtClamped)
@@ -3473,18 +3602,14 @@ local function applyCameraLock(dt)
         end
         local camAimPoint = State.CameraSmoothedTarget or aimPoint
 
-        -- Zona neutra central: zero tremor
         if onScreen and distFromCenter <= deadzoneR then
             return false
         end
 
-        -- Rampa elástica progressiva quadrática (fim do tranco na borda)
         local t = 0
         if inFront then
             t = clamp((distFromCenter - deadzoneR) / math.max(comfortR - deadzoneR, 1), 0, 1.5)
-            -- dentro do comfort (entre deadzone e comfortR) aplica rampa suave; fora sobe até 1.5
         else
-            -- behind camera: força retorno rápido
             t = 1.25
         end
 
@@ -3495,7 +3620,6 @@ local function applyCameraLock(dt)
         local cur = cam.CFrame.LookVector
         local lookTarget = camAimPoint
         if tightFraming then
-            -- upper-center sweet spot: mira ligeiramente abaixo do alvo => alvo fica mais alto na tela
             local distToAim = (camAimPoint - pos).Magnitude
             local upBias = clamp(distToAim * 0.05, 1.0, 5.5)
             lookTarget = camAimPoint - Vector3.new(0, upBias, 0)
@@ -3511,7 +3635,7 @@ local function applyCameraLock(dt)
         return true
     end
 
-    -- mode == "lock" (hard lock legado)
+    -- mode == "lock" (hard lock legado, sem alvo travado pela sele??o nova)
     local cur = cam.CFrame.LookVector
     local dot = clamp(cur:Dot(want), -1, 1)
     local errDeg = DEG(math.acos(dot))
@@ -3527,8 +3651,8 @@ local function applyCameraLock(dt)
         rate = rate * (1 + (tonumber(Config.BandBoost) or 0.75))
     end
 
-    local alpha
     local hardSnap = tonumber(Config.LockHardSnapDeg) or 4.5
+    local alpha
     if errDeg <= hardSnap then
         alpha = 1
     else
@@ -3719,10 +3843,15 @@ local function getMouseViewportPos()
 end
 
 local function followTargetWithMouse(dt)
-    -- M2: sem interfer?ncia enquanto aimbot est? ON (tracking cont?nuo). M2 livre s? quando aimbot OFF.
+    -- M2: sem interfer?ncia enquanto aimbot est? ON. M2 livre s? quando aimbot OFF.
     if not Config.Enabled then return end
     if State.Locked == nil then return end
-    -- (sem pause/override por M2 quando Config.Enabled == true)
+
+    -- Trava Nativa Tripla ativa (LockCenter): centro da tela = ponto de disparo.
+    -- N?o chamar mousemoverel nesse modo (c?mera teleguiada alinha o centro ao alvo),
+    -- mas continuar para atualizar AimScreenPos/InFront (trigger/indicadores).
+    local nativeLockActive = (Config.Enabled == true) and (State.Locked ~= nil)
+
 
     local followEnabled = (Config.MouseFollowTarget == true) or (Config.FollowCursor == true)
     if not followEnabled then return end
@@ -3782,6 +3911,15 @@ local function followTargetWithMouse(dt)
     State.AimScreenPos = Vector2.new(dotScreenPos.X, dotScreenPos.Y)
     State.AimScreenOnScreen = onScreenBool
     State.AimScreenInFront = inFront
+
+    -- Trava Nativa Tripla: LockCenter j? ? o ponto de disparo; n?o mover mouse com mousemoverel.
+    if nativeLockActive then
+        State.SubPixelX = 0
+        State.SubPixelY = 0
+        State.AimScreenDelta = nil
+        State.LastFollowCamCFrame = cam.CFrame
+        return
+    end
 
     -- Sem mousemoverel: não mover cursor (exclusivamente mousemoverel, sem mousemoveabs).
     if type(moveRel) ~= "function" then
@@ -4404,19 +4542,27 @@ updateHud = function()
 
     if hud.FovBtn then
         local enabled = (Config.FovEnabled ~= false)
-        local r = math.floor(tonumber(Config.FovRadius) or 240)
+        local r = math.floor(tonumber(Config.FovRadius) or 115)
         if not enabled then
             hud.FovBtn.Text = "FOV: OFF"
             hud.FovBtn.TextColor3 = K.bad
             hud.FovBtn.BackgroundColor3 = Color3.fromRGB(30, 16, 16)
         else
-            hud.FovBtn.Text = "FOV: " .. tostring(r) .. "px"
-            if r <= 160 then
-                hud.FovBtn.TextColor3 = Color3.fromRGB(140, 220, 255) -- 160px
-            elseif r <= 240 then
-                hud.FovBtn.TextColor3 = K.ok -- 240px
+            local label = "CIR?RGICO"
+            if r <= 85 then
+                label = "ULTRA"
+            elseif r <= 115 then
+                label = "CIR?RGICO"
             else
-                hud.FovBtn.TextColor3 = K.warn -- 330px
+                label = "A?REO"
+            end
+            hud.FovBtn.Text = "FOV: " .. tostring(r) .. " " .. label
+            if r <= 85 then
+                hud.FovBtn.TextColor3 = Color3.fromRGB(140, 220, 255) -- ULTRA
+            elseif r <= 115 then
+                hud.FovBtn.TextColor3 = K.ok -- CIR?RGICO
+            else
+                hud.FovBtn.TextColor3 = K.warn -- A?REO
             end
             hud.FovBtn.BackgroundColor3 = Color3.fromRGB(16, 24, 28)
         end
@@ -4503,6 +4649,20 @@ updateHud = function()
         hud.AggrBtn.Text = on and "SKILL: ON" or "SKILL: OFF"
         hud.AggrBtn.TextColor3 = on and K.ok or K.soft
         hud.AggrBtn.BackgroundColor3 = on and Color3.fromRGB(16, 28, 22) or K.field
+    end
+
+    if hud.SpeedBtn then
+        local on = (Config.SpeedBoostEnabled == true)
+        hud.SpeedBtn.Text = on and "SPEED 1.77X: ON" or "SPEED 1.77X: OFF"
+        hud.SpeedBtn.TextColor3 = on and K.ok or K.soft
+        hud.SpeedBtn.BackgroundColor3 = on and Color3.fromRGB(16, 28, 22) or K.field
+    end
+
+    if hud.DashBtn then
+        local on = (Config.DashBoostEnabled == true)
+        hud.DashBtn.Text = on and "DASH+: ON" or "DASH+: OFF"
+        hud.DashBtn.TextColor3 = on and K.ok or K.soft
+        hud.DashBtn.BackgroundColor3 = on and Color3.fromRGB(16, 28, 22) or K.field
     end
 
     if hud.PlayersToggleBtn then
@@ -4641,7 +4801,7 @@ createHud = function()
     fovCircle.Name = "FovCircle"
     fovCircle.AnchorPoint = Vector2.new(0.5, 0.5)
     fovCircle.Position = UDim2.fromScale(0.5, 0.5) -- centro da tela (GUI area)
-    fovCircle.Size = UDim2.fromOffset((tonumber(Config.FovRadius) or 240) * 2, (tonumber(Config.FovRadius) or 240) * 2)
+    fovCircle.Size = UDim2.fromOffset((tonumber(Config.FovRadius) or 115) * 2, (tonumber(Config.FovRadius) or 115) * 2)
     fovCircle.BackgroundTransparency = 1
     fovCircle.BorderSizePixel = 0
     local _fovMode0 = tostring(Config.FovCircleMode or "always"):lower()
@@ -4661,6 +4821,7 @@ createHud = function()
 
     State.FovCircleGui = fovGui
     State.FovCircle = fovCircle
+    State.FovCircleCorner = fovCorner
     State.FovCircleStroke = fovStroke
 
     local panel = Instance.new("Frame")
@@ -5108,8 +5269,10 @@ createHud = function()
     local triggerBtn = makeFooterBtn(footerRow3, "TRIGGER M1: OFF", 96, 4)
     local aggrBtn = makeFooterBtn(footerRow3, "SKILL: ON", 72, 5)
 
-    local fovBtn = makeFooterBtn(footerRow4, "FOV: 240px", 92, 1)
+    local fovBtn = makeFooterBtn(footerRow4, "FOV: 115px", 92, 1)
     local fovRingBtn = makeFooterBtn(footerRow4, "ANEL FOV: SEMPRE", 118, 2)
+    local speedBtn = makeFooterBtn(footerRow4, "SPEED 1.77X: ON", 96, 3)
+    local dashBtn = makeFooterBtn(footerRow4, "DASH+: ON", 76, 4)
 
     makeDrag(header, panel)
 
@@ -5147,6 +5310,8 @@ createHud = function()
         AggrBtn = aggrBtn,
         FovBtn = fovBtn,
         FovRingBtn = fovRingBtn,
+        SpeedBtn = speedBtn,
+        DashBtn = dashBtn,
         AuraButtons = auraButtons,
         RefreshAuraButtons = refreshAuraButtons,
         PlayerRows = {},
@@ -5157,7 +5322,8 @@ createHud = function()
         if not Config.Enabled then
             resetTargetRuntimeState({ clearAim = true })
             clearHighlight()
-            setCursorHidden(false) -- regra: cursor só some com aimbot ativo
+            -- Restaura??o imediata ao desligar (OFF)
+            restoreNormalMouseAndCamera()
         end
         State.ListDirty = true
         updateFovCircle()
@@ -5254,20 +5420,20 @@ createHud = function()
 
     fovBtn.MouseButton1Click:Connect(function()
         local enabled = (Config.FovEnabled ~= false)
-        local r = math.floor(tonumber(Config.FovRadius) or 240)
+        local r = math.floor(tonumber(Config.FovRadius) or 115)
         if (not enabled) then
             Config.FovEnabled = true
-            Config.FovRadius = 160
-        elseif r <= 160 then
+            Config.FovRadius = 85   -- ULTRA
+        elseif r <= 85 then
             Config.FovEnabled = true
-            Config.FovRadius = 240
-        elseif r <= 240 then
+            Config.FovRadius = 115  -- CIR?RGICO
+        elseif r <= 115 then
             Config.FovEnabled = true
-            Config.FovRadius = 330
+            Config.FovRadius = 180  -- A?REO
         else
             Config.FovEnabled = false
-            -- mant?m o raio ?ltimo para refer?ncia visual/retorno
-            Config.FovRadius = 240
+            -- mant?m ?ltimo raio como refer?ncia/retorno
+            Config.FovRadius = 115
         end
         updateFovCircle()
         updateHud()
@@ -5284,6 +5450,16 @@ createHud = function()
             Config.FovCircleMode = "always"
         end
         updateFovCircle()
+        updateHud()
+    end)
+
+    speedBtn.MouseButton1Click:Connect(function()
+        Config.SpeedBoostEnabled = not (Config.SpeedBoostEnabled == true)
+        updateHud()
+    end)
+
+    dashBtn.MouseButton1Click:Connect(function()
+        Config.DashBoostEnabled = not (Config.DashBoostEnabled == true)
         updateHud()
     end)
 
@@ -5396,8 +5572,7 @@ createHud = function()
 
     cursorBtn.MouseButton1Click:Connect(function()
         Config.HideCursorWhenEnabled = not Config.HideCursorWhenEnabled
-        local wantHide = Config.Enabled and (Config.HideCursorWhenEnabled == true)
-        setCursorHidden(wantHide)
+        -- onStep aplica (respeita trava nativa quando ON+alvo travado)
         updateHud()
     end)
 
@@ -5556,23 +5731,141 @@ local function bindLocalCharacter(char)
     updateSlotPreset(true)
 end
 
+getTargetSilhouetteRect = function(targetPlayer)
+    local cam = State.Camera or Workspace.CurrentCamera
+    if not cam then return nil end
+    local e = getParts(targetPlayer)
+    if not e then return nil end
+
+    local head = e.head
+    local root = e.root
+    local torso = e.torso
+    if not (root and root.Parent) then return nil end
+
+    -- Somente partes anat?micas centrais (Head / Torso-UpperTorso / HumanoidRootPart). Nunca GetExtentsSize.
+    local hrp = (root and root.Name == "HumanoidRootPart" and root) or (e.char and e.char:FindFirstChild("HumanoidRootPart")) or root
+    if not (hrp and hrp.Parent) then hrp = root end
+
+    local headPos = (head and head.Parent and head.Position) or (hrp.Position + Vector3.new(0, 1.5, 0))
+    local rootPos = hrp.Position
+    local torsoPos = (torso and torso.Parent and torso.Position) or (rootPos + Vector3.new(0, 0.5, 0))
+
+    local hrpSize = (hrp and hrp.Size) or Vector3.new(2, 2, 1)
+    local headSize = (head and head.Parent and head.Size) or Vector3.new(1, 1, 1)
+    local torsoSize = (torso and torso.Parent and torso.Size) or Vector3.new(2, 2, 1)
+
+    -- Clamp r?gido de propor??o humana (anti-magnet/hitboxes gigantes)
+    local maxHeight3D = math.clamp((hrpSize.Y or 2) * 3.5, 4.5, 10)
+    local maxWidth3D  = math.clamp((hrpSize.X or 2) * 2.2, 2.5, 8)
+
+    local topY = math.min(headPos.Y + (headSize.Y * 0.5) + 0.35, rootPos.Y + (maxHeight3D * 0.5))
+    local bottomY = math.max(rootPos.Y - (hrpSize.Y * 0.5) - 2.6, rootPos.Y - (maxHeight3D * 0.5))
+    if topY <= bottomY then
+        topY = rootPos.Y + 2.5
+        bottomY = rootPos.Y - 3.0
+    end
+
+    local halfW = math.clamp(math.max((torsoSize.X * 0.5), (hrpSize.X * 0.5), 1.0) + 0.25, 0.8, maxWidth3D * 0.5)
+    local halfD = math.clamp(math.max((torsoSize.Z * 0.5), (hrpSize.Z * 0.5), 0.8) + 0.25, 0.8, maxWidth3D * 0.5)
+
+    local cf = hrp.CFrame
+    local rx, rz = cf.RightVector, cf.LookVector
+
+    local samples = {
+        Vector3.new(rootPos.X, topY, rootPos.Z),
+        Vector3.new(rootPos.X, bottomY, rootPos.Z),
+        headPos + Vector3.new(0, headSize.Y * 0.5, 0),
+        rootPos - Vector3.new(0, (hrpSize.Y * 0.5) + 2.6, 0),
+        (torsoPos + rx * halfW + Vector3.new(0, (topY - torsoPos.Y), 0)),
+        (torsoPos - rx * halfW + Vector3.new(0, (topY - torsoPos.Y), 0)),
+        (torsoPos + rx * halfW + Vector3.new(0, (bottomY - torsoPos.Y), 0)),
+        (torsoPos - rx * halfW + Vector3.new(0, (bottomY - torsoPos.Y), 0)),
+        (torsoPos + rz * halfD + Vector3.new(0, (topY - torsoPos.Y), 0)),
+        (torsoPos - rz * halfD + Vector3.new(0, (topY - torsoPos.Y), 0)),
+        (torsoPos + rz * halfD + Vector3.new(0, (bottomY - torsoPos.Y), 0)),
+        (torsoPos - rz * halfD + Vector3.new(0, (bottomY - torsoPos.Y), 0)),
+    }
+
+    local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
+    local anyFront = false
+    local anyPoint = false
+    for _, wp in ipairs(samples) do
+        local sp = cam:WorldToViewportPoint(wp)
+        if typeof(sp) == "Vector3" and sp.Z > 0 then
+            anyFront = true
+            minX = math.min(minX, sp.X)
+            maxX = math.max(maxX, sp.X)
+            minY = math.min(minY, sp.Y)
+            maxY = math.max(maxY, sp.Y)
+            anyPoint = true
+        end
+    end
+
+    if (not anyFront) or (not anyPoint) then
+        local a = cam:WorldToViewportPoint(headPos + Vector3.new(0, headSize.Y * 0.5, 0))
+        local b = cam:WorldToViewportPoint(rootPos - Vector3.new(0, (hrpSize.Y * 0.5) + 2.6, 0))
+        if typeof(a) == "Vector3" and typeof(b) == "Vector3" and (a.Z > 0 or b.Z > 0) then
+            minX = math.min(a.X, b.X) - 18
+            maxX = math.max(a.X, b.X) + 18
+            minY = math.min(a.Y, b.Y)
+            maxY = math.max(a.Y, b.Y)
+            anyFront = true
+            anyPoint = true
+        else
+            return nil
+        end
+    end
+
+    -- Padding leve + clamp r?gido em pixels (anti-magnet/partes gigantes)
+    local padX = math.max(4, (maxX - minX) * 0.08)
+    local padY = math.max(4, (maxY - minY) * 0.04)
+    minX = minX - padX
+    maxX = maxX + padX
+    minY = minY - padY
+    maxY = maxY + padY
+
+    local cx2 = (minX + maxX) * 0.5
+    local cy2 = (minY + maxY) * 0.5
+    local w = math.clamp(maxX - minX, 20, 240) -- largura m?x segura (px)
+    local h = math.clamp(maxY - minY, 20, 320) -- altura m?x segura (px)
+    minX = cx2 - (w * 0.5)
+    maxX = cx2 + (w * 0.5)
+    minY = cy2 - (h * 0.5)
+    maxY = cy2 + (h * 0.5)
+
+    return {
+        xMin = minX, yMin = minY, xMax = maxX, yMax = maxY,
+        w = w, h = h,
+        cx = cx2,
+        cy = cy2,
+        visible = anyFront,
+    }
+end
+
 local function updateFovCircle()
     local circle = State.FovCircle
     local stroke = State.FovCircleStroke
+    local corner = State.FovCircleCorner
     local gui = State.FovCircleGui
+
+    -- Sempre calcula silhueta do alvo travado (trigger depende dela), mesmo se o anel visual estiver oculto.
+    local locked = State.Locked
+    local rect = nil
+    if locked and type(getTargetSilhouetteRect) == "function" then
+        rect = getTargetSilhouetteRect(locked)
+    end
+    State.FovSilhouetteRect = rect
+
     if not (circle and circle.Parent) then return end
 
     local mode = tostring(Config.FovCircleMode or "always"):lower()
     local show = false
     if Config.Enabled == true then
-        -- Spec (Camada Interna): enquanto aimbot ligado, manter anel visual ativo no centro da tela
         show = true
     else
-        -- Aimbot desligado: segue modo do bot?o (permite enquadrar antes de ligar)
         if mode == "hide" or mode == "off" then
             show = false
         else
-            -- always / off_only => mostra com aimbot desligado
             show = true
         end
     end
@@ -5581,42 +5874,47 @@ local function updateFovCircle()
     if not show then return end
 
     local cam = State.Camera or Workspace.CurrentCamera
-    local radius = math.floor(tonumber(Config.FovRadius) or 240)
+    local radius = math.floor(tonumber(Config.FovRadius) or 115)
     if radius < 30 then radius = 30 end
+    local vs = (cam and cam.ViewportSize) or Vector2.new(1280, 720)
+    local inset = getGuiInsetVec()
 
-    if cam then
-        local vs = cam.ViewportSize
-        local inset = getGuiInsetVec()
-        -- ScreenGui IgnoreGuiInset=false: compensar GuiInset para centralizar no centro real do viewport
-        circle.Position = UDim2.fromOffset((vs.X * 0.5) - inset.X, (vs.Y * 0.5) - inset.Y)
+    if rect and rect.visible then
+        -- Alvo travado: moldura retangular (silhueta/caixa din?mica do jogador)
+        if corner then corner.CornerRadius = UDim.new(0, 6) end
+        local x = rect.xMin - inset.X
+        local y = rect.yMin - inset.Y
+        circle.AnchorPoint = Vector2.new(0, 0)
+        circle.Position = UDim2.fromOffset(x, y)
+        circle.Size = UDim2.fromOffset(math.max(20, rect.w), math.max(20, rect.h))
     else
-        circle.Position = UDim2.fromScale(0.5, 0.5)
+        -- Sem alvo travado (buscando): c?rculo compacto no centro da tela
+        if corner then corner.CornerRadius = UDim.new(1, 0) end
+        circle.AnchorPoint = Vector2.new(0.5, 0.5)
+        circle.Position = UDim2.fromOffset((vs.X * 0.5) - inset.X, (vs.Y * 0.5) - inset.Y)
+        circle.Size = UDim2.fromOffset(radius * 2, radius * 2)
     end
 
-    circle.Size = UDim2.fromOffset(radius * 2, radius * 2)
-
-    -- Cor: acompanha cor do slot atual (Melee/Fruit/Sword/Gun) ou branco/ciano sutil sem alvo
-    local color = Color3.fromRGB(190, 240, 245) -- branco/ciano sutil (sem alvo)
+    -- Cor: vermelho/global por padr?o; cinza tempor?rio em SafeZone/ForceField (preservado)
+    local color = Color3.fromRGB(190, 240, 245) -- sem alvo
     if Config.Enabled == true then
         local slot = getActiveSlotType()
         local p = getSlotProfile(slot)
-        if p and p.color then
-            color = p.color
-        elseif slot and slot ~= "none" then
-            color = (State.ActiveSlotColor or Config.HighlightColor or color)
-        end
-    elseif State.Locked and State.AimPoint then
-        local p = getSlotProfile(getActiveSlotType())
-        if p and p.color then
+        if State.TargetInvulnerable == true then
+            color = Config.HighlightInvulnerable or Color3.fromRGB(160, 160, 160)
+        elseif p and p.color then
             color = p.color
         else
             color = (State.ActiveSlotColor or Config.HighlightColor or color)
         end
+    elseif State.Locked and State.AimPoint then
+        local p = getSlotProfile(getActiveSlotType())
+        if p and p.color then color = p.color else color = (State.ActiveSlotColor or Config.HighlightColor or color) end
     end
     if stroke then
         stroke.Color = color
         stroke.Thickness = 1
-        stroke.Transparency = (Config.FovEnabled == false) and 0.82 or 0.65
+        stroke.Transparency = (Config.FovEnabled == false) and 0.82 or 0.55
     end
 end
 
@@ -5674,6 +5972,9 @@ local function onStep(dt)
     end
 
     if not Config.Enabled then
+        -- OFF: n?o sobrescrever nenhuma propriedade de c?mera ou mouse no onStep.
+        -- O reset for?ado (sens + behavior + cursor + pulso de c?mera) roda UMA vez na transi??o ON->OFF.
+
         State.AimPoint = nil
         State.AimPointRawPredicted = nil
         State.AimPointVisual = nil
@@ -5692,7 +5993,6 @@ local function onStep(dt)
         State.AimViewportInFront = false
         resetTargetRuntimeState()
         clearHighlight()
-        setCursorHidden(false)
         updateFovCircle()
         updateAimIndicator()
         State.HudAccum = (State.HudAccum or 0) + (dt or 0)
@@ -5723,7 +6023,12 @@ local function onStep(dt)
         State.AimViewportInFront = false
         resetTargetRuntimeState()
         clearHighlight()
-        setCursorHidden(false)
+        -- Sem personagem local (ON): libera mouse/cursor sem pulso repetido e sem tocar sens/c?mera.
+        pcall(function()
+            UIS.MouseBehavior = Enum.MouseBehavior.Default
+            UIS.MouseIconEnabled = true
+        end)
+        updateFovCircle()
         updateAimIndicator()
         State.HudAccum = (State.HudAccum or 0) + (dt or 0)
         if State.HudAccum >= 0.15 then
@@ -5733,8 +6038,47 @@ local function onStep(dt)
         return
     end
 
+    -- Mobilidade avan?ada (somente LALT/ON). OFF j? retornou acima.
+    local dtMove = math.clamp(tonumber(dt) or 0, 0, 0.05)
+    if Config.Enabled == true and root and root.Parent and hum and hum.Parent then
+        -- SPEED 1.77X: deslocamento extra fluido por dt (n?o mexe em WalkSpeed; evita rubberband)
+        if Config.SpeedBoostEnabled == true then
+            local moveDir = nil
+            pcall(function() moveDir = hum.MoveDirection end)
+            if typeof(moveDir) == "Vector3" and moveDir.Magnitude > 0.01 then
+                local walkSpeed = tonumber(hum.WalkSpeed) or 16
+                local mult = tonumber(Config.SpeedMultiplier) or 1.77
+                local extra = math.max(0, mult - 1)
+                if extra > 0 then
+                    root.CFrame = root.CFrame + (moveDir * (walkSpeed * extra * dtMove))
+                end
+            end
+        end
+
+        -- DASH+ (Mink+): impulso horizontal suave, preserva Y (n?o altera altura de pulo/voo)
+        if Config.DashBoostEnabled == true and (tonumber(State.DashActiveUntil) or 0) > nowClock() then
+            local dashDir = State.DashDir
+            if typeof(dashDir) == "Vector3" and dashDir.Magnitude > 0.01 then
+                local flat = Vector3.new(dashDir.X, 0, dashDir.Z)
+                if flat.Magnitude > 0.01 then
+                    flat = flat.Unit
+                    local okV, curVel = pcall(function() return root.AssemblyLinearVelocity end)
+                    local curY = 0
+                    if okV and typeof(curVel) == "Vector3" then curY = curVel.Y end
+                    local dashSpeed = tonumber(Config.DashBoostSpeed) or 125
+                    pcall(function()
+                        root.AssemblyLinearVelocity = Vector3.new(flat.X * dashSpeed, curY, flat.Z * dashSpeed)
+                    end)
+                end
+            end
+        elseif (tonumber(State.DashActiveUntil) or 0) > 0 and nowClock() >= (tonumber(State.DashActiveUntil) or 0) then
+            State.DashActiveUntil = 0
+            State.DashDir = nil
+        end
+    end
+
     State.ScanAccum = (State.ScanAccum or 0) + (dt or 0)
-    local scanInterval = 0.03 -- rescan rápido para troca/aquisição mais responsiva
+    local scanInterval = 0.03 -- rescan r?pido para troca/aquisi??o mais responsiva
     if (State.ScanAccum >= scanInterval) or (not State.Locked) or (State.ManualLock ~= nil) then
         State.ScanAccum = 0
         selectTarget()
@@ -5824,13 +6168,17 @@ local function onStep(dt)
         State.TargetIsOffscreen = true
     end
 
-    -- 1) Soft Camera Assist / Camera Lock primeiro (atualiza Camera.CFrame)
+    -- 1) C?mera Teleguiada / Camera Assist primeiro (atualiza Camera.CFrame)
+    -- Trava Nativa Tripla ativa (ON + alvo travado): SEMPRE guia a c?mera ao alvo (centro = ponto de disparo).
     local camMode = getCameraLockMode()
-    if (State.AimPointRawPredicted or State.AimPoint) and camMode ~= "off" then
+    local nativeLockActive = (Config.Enabled == true) and (State.Locked ~= nil)
+    if (State.AimPointRawPredicted or State.AimPoint) and (nativeLockActive or camMode ~= "off") then
         applyCameraLock(dt)
     end
-    -- Boost suave de giro nas setas (pausa o assist durante setas; boost aplica extra)
-    applyArrowCameraTurnBoost(dt)
+    -- Boost suave de giro nas setas (somente quando N?O est? em trava nativa com alvo travado)
+    if not nativeLockActive then
+        applyArrowCameraTurnBoost(dt)
+    end
 
     -- 2) Projeta UMA vez por frame (ap?s assist/boost) para follow/estado/HUD
     local aimForProjection = State.AimPointRawPredicted or State.AimPoint
@@ -5852,15 +6200,21 @@ local function onStep(dt)
         State.TargetIsOffscreen = true
     end
 
-    -- Cursor oculto enquanto aimbot ligado (spec: sem tremor/distra??o)
-    local wantHideCursor = (Config.Enabled == true)
-    setCursorHidden(wantHideCursor)
-
-    -- Lock out M2 interference: enquanto aimbot ON, força MouseBehavior Default todo frame
-    -- (M2 bloqueado/sem hijack do cursor). M2 só gira câmera livre quando aimbot OFF (LALT).
-    if Config.Enabled == true then
+    -- Trava Nativa Tripla (sem tocar MouseDeltaSensitivity): LockCenter + cursor oculto.
+    -- MouseDeltaSensitivity ? mantida sempre no valor original do jogo (0.2/UGS) para n?o congelar CameraInput.
+    -- O travamento de c?mera vem do LockCenter + CFrame tele-guiado em 180Hz.
+    local nativeLockActive = (Config.Enabled == true) and (State.Locked ~= nil)
+    if nativeLockActive then
+        pcall(function()
+            UIS.MouseBehavior = Enum.MouseBehavior.LockCenter
+            UIS.MouseIconEnabled = false
+        end)
+    else
+        -- ON sem alvo: libera mouse/cursor para girar c?mera livremente (sem sobrescrever sens/c?mera).
+        -- OFF j? retornou acima (sem sobrescrever propriedades de c?mera/mouse no onStep).
         pcall(function()
             UIS.MouseBehavior = Enum.MouseBehavior.Default
+            UIS.MouseIconEnabled = not (Config.HideCursorWhenEnabled == true)
         end)
     end
 
@@ -5897,10 +6251,12 @@ local function onStep(dt)
         State.CameraSmoothedTarget = nil
     end
 
+    -- Atualiza FOV/silhueta antes do trigger (trigger usa a caixa projetada)
+    updateFovCircle()
+
     -- Trigger M1 inteligente (opcional)
     processTriggerM1()
 
-    updateFovCircle()
     updateAimIndicator()
     updateHighlight()
 
@@ -5942,23 +6298,39 @@ getCycleCandidates = function()
                     aimPos = approxChest:Lerp(approxHead, getCameraPitchDown())
                 end
 
-                local screenDist, onScreen, inFront = getScreenDist(aimPos)
-                local lookDot, _ = getCameraLookAlignment(aimPos)
-                local frontOk = (inFront == true) and (onScreen == true) and ((tonumber(lookDot) or -1) > 0)
-                if frontOk then
-                    local dist = (rootPos - myRoot.Position).Magnitude
-                    table.insert(out, {
-                        player = p,
-                        screenDist = tonumber(screenDist) or huge,
-                        dist = dist,
-                    })
+                local dist = (rootPos - myRoot.Position).Magnitude
+                local maxRange = tonumber(Config.SelectionRadius) or 1200
+                if dist <= maxRange then
+                    local screenDist, onScreen, inFront = getScreenDist(aimPos)
+                    local lookDot, _ = getCameraLookAlignment(aimPos)
+                    local dot = tonumber(lookDot) or -1
+                    local sDist = tonumber(screenDist) or huge
+                    local fovR = tonumber(Config.FovRadius) or 115
+                    local wideFrontRadius = (fovR * 2.0) -- 2x maior que o FOV padr?o
+
+                    -- Cone frontal G: 2x o FOV padr?o (FovRadius*2.0) + lookDot >= 0.45
+                    -- Pega oponentes vis?veis na ?rea frontal sem puxar quem est? muito fora do campo de vis?o.
+                    local frontOk = (inFront == true) and ((dot >= 0.45) or (onScreen == true and sDist <= wideFrontRadius))
+                    if frontOk then
+                        table.insert(out, {
+                            player = p,
+                            screenDist = sDist,
+                            dist = dist,
+                            lookDot = dot,
+                        })
+                    end
                 end
             end
         end
     end
 
     table.sort(out, function(a, b)
-        if a.screenDist ~= b.screenDist then return a.screenDist < b.screenDist end
+        -- Prioriza quem est? mais no centro visual; offscreen entra pelo cone frontal (lookDot/dist)
+        local aOn = (a.screenDist or huge) < huge
+        local bOn = (b.screenDist or huge) < huge
+        if aOn ~= bOn then return aOn end
+        if a.screenDist ~= b.screenDist then return (a.screenDist or huge) < (b.screenDist or huge) end
+        if (a.lookDot or -1) ~= (b.lookDot or -1) then return (a.lookDot or -1) > (b.lookDot or -1) end
         if a.dist ~= b.dist then return a.dist < b.dist end
         local an = (a.player and (a.player.DisplayName or a.player.Name)) or ""
         local bn = (b.player and (b.player.DisplayName or b.player.Name)) or ""
@@ -6052,7 +6424,37 @@ local function bindInput()
         if State.Stopped then return end
 
         local uType = input.UserInputType
-        -- M2: sem pause/override enquanto aimbot está ON. (Rotação M2 livre só quando aimbot OFF/LALT.)
+
+        -- DASH+ (Mink+): tecla Q (dash nativo do Blox Fruits, sem depender de gameProcessedEvent)
+        if uType == Enum.UserInputType.Keyboard and input.KeyCode == Enum.KeyCode.Q then
+            local focused = nil
+            pcall(function() focused = UIS:GetFocusedTextBox() end)
+            if (not focused) and Config.Enabled == true and Config.DashBoostEnabled == true then
+                local myHum = State.MyHum
+                local myRoot = State.MyRoot
+                if myHum and myHum.Parent and myRoot and myRoot.Parent then
+                    local dir = nil
+                    pcall(function() dir = myHum.MoveDirection end)
+                    if typeof(dir) ~= "Vector3" or dir.Magnitude < 0.05 then
+                        local cam = State.Camera or Workspace.CurrentCamera
+                        if cam then
+                            local lv = cam.CFrame.LookVector
+                            dir = Vector3.new(lv.X, 0, lv.Z)
+                        end
+                    else
+                        dir = Vector3.new(dir.X, 0, dir.Z)
+                    end
+                    if typeof(dir) == "Vector3" and dir.Magnitude > 0.01 then
+                        State.DashDir = dir.Unit
+                        local dur = tonumber(Config.DashBoostDuration) or 0.22
+                        State.DashActiveUntil = nowClock() + math.clamp(dur, 0.05, 0.5)
+                    end
+                end
+            end
+            -- n?o retorna aqui: deixa o jogo processar o dash nativo normalmente
+        end
+
+        -- M2: sem pause/override enquanto aimbot est? ON. (Rota??o M2 livre s? quando aimbot OFF/LALT.)
 
         if gpe then return end
 
@@ -6091,7 +6493,8 @@ local function bindInput()
             if not Config.Enabled then
                 resetTargetRuntimeState({ clearAim = true })
                 clearHighlight()
-                setCursorHidden(false) -- regra: cursor só some com aimbot ativo
+                -- Restaura??o imediata ao desligar (LALT/OFF)
+                restoreNormalMouseAndCamera()
             end
             State.ListDirty = true
             updateFovCircle()
@@ -6180,7 +6583,7 @@ local function destroy()
     State.Stopped = true
     Config.Enabled = false
 
-    pcall(function() UIS.MouseIconEnabled = true end)
+    restoreNormalMouseAndCamera()
     State.CursorHiddenApplied = false
 
     clearHighlight()

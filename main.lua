@@ -7,6 +7,7 @@ local BOOT_OK, BOOT_ERR = pcall(function()
 
 local Players      = game:GetService("Players")
 local RunService   = game:GetService("RunService")
+local Lighting     = game:GetService("Lighting")
 local UIS          = game:GetService("UserInputService")
 local function getRestoreMouseSensitivity()
     local okUGS, ugs = pcall(function()
@@ -237,6 +238,11 @@ local Config = {
     DashBoostSpeed    = 125,    -- impulso horizontal (maior que Mink)
     DashBoostDuration = 0.22,   -- segundos
 
+    -- Visuais leves (HUD toggles)
+    BrightnessBalanceEnabled = true, -- BRILHO: EQUILIBRADO por padr?o
+    AntiShakeEnabled         = true, -- ANTI-TREMOR: ON por padr?o
+    IslandVisionEnabled      = true, -- VIS?O ILHAS: ON por padr?o
+
     -- Trigger M1 (opcional) - ON por padr?o (toggle s? no HUD; sem bind no T)
     TriggerEnabled = true,
     TriggerMaxPixelRadius = 14,
@@ -244,6 +250,29 @@ local Config = {
     TriggerRequireOnScreen = true,
     TriggerIgnoreSafeZone = true,
     TriggerIgnoreForceField = true,
+
+    -- M1 Emerg?ncia (1vX) - preset ON
+    EmergencyM1Enabled = true,     -- M1 EMERG?NCIA: ON por padr?o
+    EmergencyM1Range = 42,         -- alcance estendido seguro (<= 42 studs)
+    EmergencyM1Cooldown = 0.052,   -- ~19 CPS base
+    EmergencyM1Jitter = 0.006,     -- micro-varia??o aleat?ria
+    EmergencyBarrageDuration = 1.5,
+
+    -- Kill Aura (Auto-Attack Player 360?) - OFF por padr?o (toggle HUD)
+    KillAuraEnabled = false,       -- KILL AURA: OFF por padr?o
+    KillAuraRange = 42,            -- raio m?ximo seguro 360? (anti-ban)
+    KillAuraFallbackRange = 35,    -- yaw fallback no inimigo mais pr?ximo
+    KillAuraCooldown = 0.065,      -- intervalo base seguro
+    KillAuraJitter = 0.01,         -- micro-varia??o aleat?ria
+
+    -- Hitbox Expander Seguro (opcional, OFF por padr?o para n?o dessincronizar movimento)
+    HitboxExpanderEnabled = false, -- HITBOX+: OFF por padr?o (ativar manualmente em SETTINGS)
+    HitboxExpandSize = 7,          -- Vector3.new(7,7,7) (seguro/leve; n?o dessincroniza f?sica)
+
+    -- Macros (Aba MACROS) - executor ass?ncrono
+    MacroKey = Enum.KeyCode.B,     -- TECLA MACRO: B (toggle inicia/cancela)
+    MacroTimingMode = "padrao",    -- padrao(1.0x) | turbo(0.85x) | pingalto(1.20x)
+    MacroSelected = 1,             -- 1=Sniper Extender, 2=Rush Soru+CQC, 3=Fruit Extender
 
     -- Silent Aim / hooks
     RewriteRemotes = true,
@@ -280,6 +309,97 @@ local Keybinds = {
 }
 
 -- ============================ STATE & CACHE ============================
+local VisualOriginals = (function()
+    local e = (type(getgenv) == "function" and getgenv()) or _G
+    -- Preserva originais reais entre re-execu??es do script (evita salvar valores j? modificados)
+    local prev = rawget(e, "__SOFIA_VISUAL_ORIGINALS")
+    if type(prev) == "table" and prev._saved == true then
+        -- Atualiza refer?ncia da Atmosphere se necess?rio (mas mant?m densidade original salva)
+        local atmoNow = Lighting:FindFirstChildOfClass("Atmosphere")
+        if atmoNow and prev.Atmosphere ~= atmoNow and prev.AtmosphereDensity == nil then
+            prev.Atmosphere = atmoNow
+            prev.AtmosphereDensity = atmoNow.Density
+        end
+        return prev
+    end
+    local atmo = Lighting:FindFirstChildOfClass("Atmosphere")
+    local snap = {
+        _saved = true,
+        Brightness = Lighting.Brightness,
+        ExposureCompensation = Lighting.ExposureCompensation,
+        OutdoorAmbient = Lighting.OutdoorAmbient,
+        FogEnd = Lighting.FogEnd,
+        Atmosphere = atmo,
+        AtmosphereDensity = atmo and atmo.Density or nil,
+    }
+    e.__SOFIA_VISUAL_ORIGINALS = snap
+    return snap
+end)()
+
+local function getCurrentAtmosphere()
+    local atmo = Lighting:FindFirstChildOfClass("Atmosphere")
+    if atmo then
+        -- mant?m refer?ncia atual, mas n?o sobrescreve densidade original salva
+        VisualOriginals.Atmosphere = atmo
+        if VisualOriginals.AtmosphereDensity == nil then
+            VisualOriginals.AtmosphereDensity = atmo.Density
+        end
+    end
+    return atmo
+end
+
+local function applyBrightnessBalance()
+    if Config.BrightnessBalanceEnabled == true then
+        pcall(function()
+            Lighting.Brightness = 1.25
+            Lighting.ExposureCompensation = -0.25
+            Lighting.OutdoorAmbient = Color3.fromRGB(135, 140, 150)
+        end)
+    else
+        pcall(function()
+            if VisualOriginals.Brightness ~= nil then Lighting.Brightness = VisualOriginals.Brightness end
+            if VisualOriginals.ExposureCompensation ~= nil then Lighting.ExposureCompensation = VisualOriginals.ExposureCompensation end
+            if VisualOriginals.OutdoorAmbient ~= nil then Lighting.OutdoorAmbient = VisualOriginals.OutdoorAmbient end
+        end)
+    end
+end
+
+local function applyIslandVision()
+    if Config.IslandVisionEnabled == true then
+        pcall(function()
+            Lighting.FogEnd = 100000
+            local atmo = getCurrentAtmosphere()
+            if atmo then atmo.Density = 0 end
+        end)
+    else
+        pcall(function()
+            if VisualOriginals.FogEnd ~= nil then Lighting.FogEnd = VisualOriginals.FogEnd end
+            local atmo = getCurrentAtmosphere() or VisualOriginals.Atmosphere
+            if atmo and VisualOriginals.AtmosphereDensity ~= nil then
+                atmo.Density = VisualOriginals.AtmosphereDensity
+            end
+        end)
+    end
+end
+
+local function applyVisualToggles()
+    applyBrightnessBalance()
+    applyIslandVision()
+end
+
+local function restoreVisualOriginals()
+    pcall(function()
+        if VisualOriginals.Brightness ~= nil then Lighting.Brightness = VisualOriginals.Brightness end
+        if VisualOriginals.ExposureCompensation ~= nil then Lighting.ExposureCompensation = VisualOriginals.ExposureCompensation end
+        if VisualOriginals.OutdoorAmbient ~= nil then Lighting.OutdoorAmbient = VisualOriginals.OutdoorAmbient end
+        if VisualOriginals.FogEnd ~= nil then Lighting.FogEnd = VisualOriginals.FogEnd end
+        local atmo = getCurrentAtmosphere() or VisualOriginals.Atmosphere
+        if atmo and VisualOriginals.AtmosphereDensity ~= nil then
+            atmo.Density = VisualOriginals.AtmosphereDensity
+        end
+    end)
+end
+
 local State = {
     Locked = nil,
     ManualLock = nil,
@@ -1597,6 +1717,131 @@ local function getProjectileSpeedForMode(effectiveMode)
     end
     return speed, "AUTO"
 end
+local function isLocalPlayerStunned(hum, root, char)
+    hum = hum or State.MyHum
+    root = root or State.MyRoot
+    if char == nil then
+        local okC, c = pcall(function() return LP.Character end)
+        if okC then char = c end
+    end
+    if char == nil then
+        if hum and hum.Parent then char = hum.Parent end
+    end
+    if char == nil then
+        if root and root.Parent then char = root.Parent end
+    end
+
+    if not ((hum and hum.Parent) or (root and root.Parent) or (char and char.Parent)) then
+        return false
+    end
+
+    if hum and hum.Parent then
+        local okWS, ws = pcall(function() return hum.WalkSpeed end)
+        if okWS and type(ws) == "number" and ws <= 2 then
+            return true
+        end
+
+        local okPS, ps = pcall(function() return hum.PlatformStand end)
+        if okPS and ps == true then
+            return true
+        end
+
+        local okSit, sit = pcall(function() return hum.Sit end)
+        if okSit and sit == true then
+            return true
+        end
+
+        local okState, st = pcall(function() return hum:GetState() end)
+        if okState and st ~= nil then
+            if st == Enum.HumanoidStateType.Ragdoll
+                or st == Enum.HumanoidStateType.FallingDown
+                or st == Enum.HumanoidStateType.Physics then
+                return true
+            end
+        end
+    end
+
+    if root and root.Parent then
+        local okAnch, anchored = pcall(function() return root.Anchored end)
+        if okAnch and anchored == true then
+            return true
+        end
+
+        local okBP, bp = pcall(function() return root:FindFirstChildOfClass("BodyPosition") end)
+        if okBP and bp ~= nil then
+            return true
+        end
+
+        local okAP, ap = pcall(function() return root:FindFirstChildOfClass("AlignPosition") end)
+        if okAP and ap ~= nil then
+            return true
+        end
+    end
+
+    if char and char.Parent then
+        local okAttr, stunnedAttr = pcall(function() return char:GetAttribute("Stun") end)
+        if okAttr and (stunnedAttr == true or (type(stunnedAttr) == "number" and stunnedAttr > 0)) then
+            return true
+        end
+
+        local okStunObj, stunObj = pcall(function() return char:FindFirstChild("Stun") end)
+        if okStunObj and stunObj ~= nil then
+            return true
+        end
+    end
+
+    return false
+end
+
+local function getActiveCombatKeyCode()
+    local now = nowClock()
+    local snapActive = (tonumber(State.CombatSnapUntil) or 0) > now
+    local key = State.LastCombatKeyCode
+    local at = tonumber(State.LastCombatKeyAt) or 0
+    if snapActive and key ~= nil and (now - at) <= 0.35 then
+        return key
+    end
+    -- fallback: segurar tecla (Z/X/C/V/F) para casos de hold
+    local ok, downKey = pcall(function()
+        if UIS:IsKeyDown(Enum.KeyCode.Z) then return Enum.KeyCode.Z end
+        if UIS:IsKeyDown(Enum.KeyCode.X) then return Enum.KeyCode.X end
+        if UIS:IsKeyDown(Enum.KeyCode.C) then return Enum.KeyCode.C end
+        if UIS:IsKeyDown(Enum.KeyCode.V) then return Enum.KeyCode.V end
+        if UIS:IsKeyDown(Enum.KeyCode.F) then return Enum.KeyCode.F end
+        return nil
+    end)
+    if ok and downKey ~= nil then
+        return downKey
+    end
+    return nil
+end
+
+local function isSniperSkillKey(keyCode)
+    return keyCode == Enum.KeyCode.Z
+        or keyCode == Enum.KeyCode.X
+        or keyCode == Enum.KeyCode.C
+        or keyCode == Enum.KeyCode.V
+end
+
+local function getActiveSniperSkillKey()
+    local key = getActiveCombatKeyCode()
+    if isSniperSkillKey(key) then
+        return key
+    end
+    -- hold fallback expl?cito para Z/X/C/V
+    local ok, downKey = pcall(function()
+        if UIS:IsKeyDown(Enum.KeyCode.Z) then return Enum.KeyCode.Z end
+        if UIS:IsKeyDown(Enum.KeyCode.X) then return Enum.KeyCode.X end
+        if UIS:IsKeyDown(Enum.KeyCode.C) then return Enum.KeyCode.C end
+        if UIS:IsKeyDown(Enum.KeyCode.V) then return Enum.KeyCode.V end
+        return nil
+    end)
+    if ok and downKey ~= nil then
+        return downKey
+    end
+    return nil
+end
+
 local function predictAimPoint(p)
     State.AoeGroundActive = false
     State.TargetOnGround = false
@@ -1662,7 +1907,27 @@ local function predictAimPoint(p)
     local autoFruitAoe = (velModeNow == "auto" and effectiveMode == "fruit" and targetOnGround)
     -- Air PvP: desativa completamente AoE de ch?o no ar (mesmo Fruit/VEL:AOE ativo)
     local useAoeGround = (not isTargetAirborne) and ((aoeManual or autoFruitAoe) and targetOnGround)
+
+    -- Motor Sniper Unificado (Fase 2/3): Buddy Sword / Soul Guitar / armas em >=45 studs (VEL AUTO)
+    local toolNameLower = tostring(State.CurrentToolName or ""):lower()
+    local velModeNowIsAuto = (tostring(Config.ProjectileSpeedMode or "auto"):lower() == "auto")
+    local sniperEligible = velModeNowIsAuto and (dist ~= huge) and (dist >= 45)
+    local isBuddySword = sniperEligible and toolNameLower:find("buddy", 1, true) ~= nil
+    local isSoulGuitar = sniperEligible and toolNameLower:find("soul", 1, true) ~= nil
+    local soulKey = isSoulGuitar and getActiveSniperSkillKey() or nil
+    local isSoulGuitarZ = isSoulGuitar and (soulKey == Enum.KeyCode.Z)
+    local isSoulGuitarX = isSoulGuitar and (soulKey == Enum.KeyCode.X)
+    local sniperNoGround = isBuddySword or isSoulGuitarZ
+    local sniperForceGround = isSoulGuitarX and targetOnGround and (not isTargetAirborne)
+
+    if sniperNoGround then
+        useAoeGround = false
+    elseif sniperForceGround then
+        useAoeGround = true
+    end
     State.AoeGroundActive = useAoeGround
+    State.SniperProfileActive = (isBuddySword or isSoulGuitarZ or isSoulGuitarX or (sniperEligible and (effectiveMode == "sword" or effectiveMode == "gun")))
+    State.SniperProfileKind = (isBuddySword and "buddy") or (isSoulGuitarZ and "soul_z") or (isSoulGuitarX and "soul_x") or nil
 
     if isTargetAirborne then
         -- Air PvP: sele??o inteligente por eleva??o (acima => cabe?a/topo; mesmo n?vel => tronco)
@@ -1693,13 +1958,48 @@ local function predictAimPoint(p)
             State.LastKnownAimDist = dist
         end
     elseif useAoeGround and e.root and e.root.Parent then
-        -- Mira pr?ximo aos p?s para explos?es de ch?o (Soul Guitar Z / Dark / Dough etc.) - AoE/solo
+        -- Mira pr?ximo aos p?s para explos?es de ch?o (Soul Guitar X / Fruit AoE etc.) - AoE/solo
         aimPos = e.root.Position - Vector3.new(0, 2.2, 0)
         -- Mant?m fallback coerente com AOE ch?o (evita puxar para peito/cabe?a em i-frame/swap)
         State.LastKnownAimPos = aimPos
         State.LastKnownAimAt = nowClock()
         State.LastKnownAimPlayer = p
         State.LastKnownAimDist = dist
+    elseif sniperNoGround then
+        -- Buddy Sword / Soul Guitar Z (>=45, VEL AUTO): mira cravada no centro do tronco/cabe?a (sem puxar para o ch?o)
+        local torsoPart = (e.char and (e.char:FindFirstChild("UpperTorso") or e.char:FindFirstChild("Torso"))) or e.torso or e.root
+        local headPart = e.head
+        local chosenPart = torsoPart or headPart or e.root
+        if chosenPart and chosenPart.Parent then
+            local okCFsn, cfsn = pcall(function() return chosenPart.CFrame end)
+            if okCFsn and typeof(cfsn) == "CFrame" then
+                aimPos = cfsn.Position
+            else
+                aimPos = chosenPart.Position
+            end
+            State.LastKnownAimPos = aimPos
+            State.LastKnownAimAt = nowClock()
+            State.LastKnownAimPlayer = p
+            State.LastKnownAimDist = dist
+        end
+    end
+
+    -- CQC < 40 studs: travar no centro do tronco (UpperTorso) para evitar overshoot em strafe colado
+    local cqcClose40 = (dist ~= huge) and (dist < 40)
+    if cqcClose40 and (not useAoeGround) then
+        local torsoPart = (e.char and (e.char:FindFirstChild("UpperTorso") or e.char:FindFirstChild("Torso"))) or e.torso or e.root
+        if torsoPart and torsoPart.Parent then
+            local okCFcqc, cfcqc = pcall(function() return torsoPart.CFrame end)
+            if okCFcqc and typeof(cfcqc) == "CFrame" then
+                aimPos = cfcqc.Position
+            else
+                aimPos = torsoPart.Position
+            end
+            State.LastKnownAimPos = aimPos
+            State.LastKnownAimAt = nowClock()
+            State.LastKnownAimPlayer = p
+            State.LastKnownAimDist = dist
+        end
     end
 
     -- Soru (R): durante o Pulse-Snap do R, for?ar mira no centro do tronco (UpperTorso) para teleportar colado
@@ -1789,6 +2089,30 @@ local function predictAimPoint(p)
         State.LastProjectileSpeedName = "AOE"
     end
 
+    -- Motor Sniper Unificado (Fase 2/3) - override de velocidade/windup (>=45 studs, VEL AUTO)
+    local effectiveFireDelay = tonumber(Config.FireDelay) or 0.035
+    if sniperEligible then
+        if isBuddySword then
+            projectileSpeed = 2450
+            effectiveFireDelay = 0.11
+            State.LastProjectileSpeedName = "SNIPER(BUDDY)"
+        elseif isSoulGuitarZ then
+            projectileSpeed = 2450
+            effectiveFireDelay = 0.11
+            State.LastProjectileSpeedName = "SNIPER(SOUL Z)"
+        elseif isSoulGuitarX then
+            projectileSpeed = 1450
+            effectiveFireDelay = tonumber(Config.FireDelay) or 0.035
+            State.LastProjectileSpeedName = "SOUL X AOE"
+        elseif tostring(effectiveMode or ""):lower() == "sword" then
+            projectileSpeed = 1850
+            State.LastProjectileSpeedName = "SNIPER(SWORD)"
+        elseif tostring(effectiveMode or ""):lower() == "gun" then
+            projectileSpeed = 2150
+            State.LastProjectileSpeedName = "SNIPER(GUN)"
+        end
+    end
+
     -- Compensação de velocidade própria (Etapa 2): reduz paralaxe em combate aéreo/cruzado
     local myVel = Vector3.zero
     local myRootPart = State.MyRoot
@@ -1797,18 +2121,33 @@ local function predictAimPoint(p)
     end
     local relVel = vel - (myVel * 0.35)
 
+    -- CQC < 40 studs: Zero-Overshoot (lead m?ximo 2.5 studs, sem acelera??o)
+    local isCqcPredict = (dist ~= huge) and (dist < 40)
+    if isCqcPredict then
+        accel = Vector3.zero
+        leadCap = math.min(tonumber(leadCap) or 2.5, 2.5)
+        leadMult = math.min(tonumber(leadMult) or 1, 1)
+    end
+
+    -- Anti-overshoot > 120 studs: atenua APENAS acelera??o (mant?m relVel linear e gravidade Y intactos)
+    local accelWeight = 1.0
+    if (dist ~= huge) and (dist > 120) then
+        accelWeight = math.clamp(1 - (dist - 120) / 300, 0.15, 1.0)
+    end
+
     local aim = aimPos
     local iters = max(1, math.floor(tonumber(Config.SolverIterations) or 6))
     for _ = 1, iters do
         local d = (aim - origin).Magnitude
         local travel = d / math.max(projectileSpeed, 1)
-        local t = (travel + (tonumber(Config.FireDelay) or 0.035) + (ping * (tonumber(Config.PingWeight) or 0.55))) * (leadMult or 1)
+        local t = (travel + (effectiveFireDelay or (tonumber(Config.FireDelay) or 0.035)) + (ping * (tonumber(Config.PingWeight) or 0.55))) * (leadMult or 1)
         t = clamp(t, 0, 1.25)
 
-        local lead = (relVel * t) + (0.5 * accel * t * t)
+        local lead = (relVel * t) + (0.5 * accel * accelWeight * t * t)
         local leadMag = lead.Magnitude
-        if leadMag > (leadCap or 120) and leadMag > 1e-6 then
-            lead = lead.Unit * (leadCap or 120)
+        local leadCapNow = (isCqcPredict and 2.5) or (leadCap or 120)
+        if leadMag > leadCapNow and leadMag > 1e-6 then
+            lead = lead.Unit * leadCapNow
         end
 
         local gy = 0
@@ -1983,6 +2322,545 @@ local function getTargetStateFlags(p)
     return flags
 end
 
+-- ============================ MACROS (COMBOS AUTOM?TICOS) ============================
+State.MacroRunning = State.MacroRunning == true
+State.MacroCancelToken = tonumber(State.MacroCancelToken) or 0
+State.MacroStatus = State.MacroStatus or "PRONTA"
+State.MacroCurrentName = State.MacroCurrentName or ""
+
+local function macroRefreshUI()
+    if type(updateHud) == "function" then
+        pcall(updateHud)
+    end
+end
+
+local function getMacroTimingScale()
+    local m = tostring(Config.MacroTimingMode or "padrao"):lower()
+    if m == "turbo" or m == "0.85" or m == "085" then return 0.85, "TURBO" end
+    if m == "pingalto" or m == "ping_alto" or m == "alto" or m == "1.20" or m == "120" then return 1.20, "PING ALTO" end
+    return 1.0, "PADR?O"
+end
+
+local function getMacroTimingLabel()
+    local s, name = getMacroTimingScale()
+    return string.format("%.2fx [%s]", s, name):gsub("%.00x", ".0x")
+end
+
+local function isMacroTargetValid()
+    local t = State.Locked
+    if not t then return false end
+    if not isAllowed(t) then return false end
+    if not isAlive(t) then return false end
+    if isInSafeZone(t) then return false end
+    if hasForceField(t) then return false end
+    local e = getParts(t)
+    return e ~= nil
+end
+
+local function macroShouldCancel(token)
+    if token ~= State.MacroCancelToken then return true, "CANCELADA" end
+    if State.Stopped then return true, "CANCELADA" end
+    if Config.Enabled ~= true then return true, "CANCELADA (LALT OFF)" end
+    if isLocalPlayerStunned(State.MyHum, State.MyRoot, (LP and LP.Character)) then return true, "CANCELADA (STUN)" end
+    if not isMacroTargetValid() then return true, "CANCELADA (ALVO)" end
+    return false, nil
+end
+
+local function cancelMacro(reason)
+    State.MacroCancelToken = (tonumber(State.MacroCancelToken) or 0) + 1
+    State.MacroRunning = false
+    State.MacroStatus = tostring(reason or "PRONTA")
+    State.MacroCurrentName = ""
+end
+
+local function macroSleep(sec, token)
+    local remaining = math.max(0, tonumber(sec) or 0)
+    local deadline = nowClock() + remaining
+    while nowClock() < deadline do
+        local should, reason = macroShouldCancel(token)
+        if should then return false, reason end
+        local dt = task.wait()
+        if type(dt) ~= "number" then dt = 0.03 end
+    end
+    local should, reason = macroShouldCancel(token)
+    if should then return false, reason end
+    return true, nil
+end
+
+local function sendKeyEvent(keyCode, isDown)
+    local sent = false
+    if type(VirtualInputManager) ~= "nil" and VirtualInputManager and type(VirtualInputManager.SendKeyEvent) == "function" then
+        local ok = pcall(function()
+            VirtualInputManager:SendKeyEvent(isDown == true, keyCode, false, game)
+        end)
+        sent = ok or sent
+    end
+    if (not sent) and isDown == true and type(keypress) == "function" then
+        local ok = pcall(keypress, keyCode)
+        sent = ok or sent
+    end
+    if (not sent) and isDown == false and type(keyrelease) == "function" then
+        local ok = pcall(keyrelease, keyCode)
+        sent = ok or sent
+    end
+    return sent
+end
+
+local function macroTapKey(keyCode, holdSec, token)
+    local should, reason = macroShouldCancel(token)
+    if should then return false, reason end
+    if typeof(keyCode) ~= "EnumItem" then return false, "CANCELADA" end
+
+    sendKeyEvent(keyCode, true)
+
+    -- marca snap/soru como no input real (0ms de sincroniza??o com SkillSnap)
+    local now = nowClock()
+    local dur = 0.22
+    local untilT = now + dur
+    State.SkillSnapUntil = math.max(tonumber(State.SkillSnapUntil) or 0, untilT)
+    State.PulseSnapFrames = math.max(tonumber(State.PulseSnapFrames) or 0, 2) -- compat
+    State.SkillSnapFrames = math.max(tonumber(State.SkillSnapFrames) or 0, 2) -- compat
+    State.SkillSnapAt = now
+    State.LastSkillKeyCode = keyCode
+    State.LastSkillKeyAt = now
+
+    if keyCode == Enum.KeyCode.R then
+        State.SoruSnapUntil = math.max(tonumber(State.SoruSnapUntil) or 0, untilT)
+        -- R/Soru n?o entra no Auto-Face CQC
+    else
+        -- Z/X/C/V/F (e outras): ativa CombatSnap + registra tecla para mira sniper/bal?stica
+        State.CombatSnapUntil = math.max(tonumber(State.CombatSnapUntil) or 0, untilT)
+        State.LastCombatKeyCode = keyCode
+        State.LastCombatKeyAt = now
+    end
+
+    local hold = math.max(0, tonumber(holdSec) or 0)
+    if hold > 0 then
+        local okSleep, sleepReason = macroSleep(hold, token)
+        if not okSleep then
+            sendKeyEvent(keyCode, false)
+            return false, sleepReason
+        end
+    end
+
+    sendKeyEvent(keyCode, false)
+    return true, nil
+end
+
+local function macroPressSlot(slotNum, token)
+    local n = tonumber(slotNum) or 0
+    local keyCode = nil
+    local slotType = nil
+    if n == 1 then keyCode = Enum.KeyCode.One; slotType = "melee"
+    elseif n == 2 then keyCode = Enum.KeyCode.Two; slotType = "fruit"
+    elseif n == 3 then keyCode = Enum.KeyCode.Three; slotType = "sword"
+    elseif n == 4 then keyCode = Enum.KeyCode.Four; slotType = "gun"
+    end
+    if not keyCode or not slotType then return false, "CANCELADA" end
+
+    local should, reason = macroShouldCancel(token)
+    if should then return false, reason end
+
+    -- Troca imediata local (0ms) de bal?stica/slot, sem alterar cor global
+    State.SlotHint = slotType
+    State.SlotHintAt = nowClock()
+    State.CurrentSlotType = slotType
+    State.CurrentSlotName = string.upper(slotType)
+    State.LastActiveSlotType = slotType
+    applyAimPreset(slotType)
+    State.ListDirty = true
+    macroRefreshUI()
+
+    -- Envia tecla para equipar no jogo
+    sendKeyEvent(keyCode, true)
+    task.wait() -- 1 frame m?nimo para registro
+    sendKeyEvent(keyCode, false)
+    return true, nil
+end
+
+local function getMacroComboDef(comboId)
+    local id = tonumber(comboId) or 1
+    if id == 2 then
+        return "COMBO 2: RUSH SORU + CQC", {
+            { kind = "key", key = Enum.KeyCode.R, hold = 0.00, wait = 0.08 }, -- R Soru
+            { kind = "slot", slot = 1, wait = 0.00 },
+            { kind = "key", key = Enum.KeyCode.C, hold = 0.00, wait = 0.16 },
+            { kind = "key", key = Enum.KeyCode.Z, hold = 0.00, wait = 0.18 },
+            { kind = "slot", slot = 3, wait = 0.00 },
+            { kind = "key", key = Enum.KeyCode.Z, hold = 0.00, wait = 0.18 },
+            { kind = "key", key = Enum.KeyCode.X, hold = 0.00, wait = 0.00 },
+        }
+    elseif id == 3 then
+        return "COMBO 3: FRUIT EXTENDER", {
+            { kind = "slot", slot = 2, wait = 0.00 },
+            { kind = "key", key = Enum.KeyCode.X, hold = 0.00, wait = 0.22 },
+            { kind = "key", key = Enum.KeyCode.C, hold = 0.00, wait = 0.20 },
+            { kind = "slot", slot = 1, wait = 0.00 },
+            { kind = "key", key = Enum.KeyCode.Z, hold = 0.00, wait = 0.18 },
+            { kind = "key", key = Enum.KeyCode.C, hold = 0.00, wait = 0.20 },
+            { kind = "slot", slot = 3, wait = 0.00 },
+            { kind = "key", key = Enum.KeyCode.X, hold = 0.00, wait = 0.00 },
+        }
+    end
+    return "COMBO 1: SNIPER EXTENDER", {
+        { kind = "slot", slot = 4, wait = 0.00 },
+        { kind = "key", key = Enum.KeyCode.Z, hold = 0.00, wait = 0.18 },
+        { kind = "slot", slot = 3, wait = 0.00 },
+        { kind = "key", key = Enum.KeyCode.X, hold = 0.00, wait = 0.22 },
+        { kind = "slot", slot = 1, wait = 0.00 },
+        { kind = "key", key = Enum.KeyCode.Z, hold = 0.00, wait = 0.18 },
+        { kind = "key", key = Enum.KeyCode.C, hold = 0.15, wait = 0.00 }, -- C segurado 0.15s
+    }
+end
+
+local function startMacro(comboId)
+    local id = tonumber(comboId) or tonumber(Config.MacroSelected) or 1
+    if id < 1 or id > 3 then id = 1 end
+    Config.MacroSelected = id
+
+    if State.MacroRunning then
+        cancelMacro("PRONTA")
+        return false
+    end
+
+    if Config.Enabled ~= true then
+        State.MacroStatus = "LIGUE O AIMBOT (LALT)"
+        macroRefreshUI()
+        return false
+    end
+    if isLocalPlayerStunned(State.MyHum, State.MyRoot, (LP and LP.Character)) then
+        State.MacroStatus = "STUNNADO"
+        macroRefreshUI()
+        return false
+    end
+    if not isMacroTargetValid() then
+        State.MacroStatus = "SEM ALVO V?LIDO"
+        macroRefreshUI()
+        return false
+    end
+
+    local name, steps = getMacroComboDef(id)
+    local token = (tonumber(State.MacroCancelToken) or 0) + 1
+    State.MacroCancelToken = token
+    State.MacroRunning = true
+    State.MacroCurrentName = name
+    State.MacroStatus = "EXECUTANDO"
+    macroRefreshUI()
+
+    task.spawn(function()
+        local scale = getMacroTimingScale()
+        for _, step in ipairs(steps) do
+            local should, reason = macroShouldCancel(token)
+            if should then
+                if State.MacroCancelToken == token then
+                    cancelMacro(reason)
+                    macroRefreshUI()
+                end
+                return
+            end
+
+            if step.kind == "slot" then
+                local okStep, stepReason = macroPressSlot(step.slot, token)
+                if not okStep then
+                    if State.MacroCancelToken == token then
+                        cancelMacro(stepReason)
+                        macroRefreshUI()
+                    end
+                    return
+                end
+            elseif step.kind == "key" then
+                local okStep, stepReason = macroTapKey(step.key, (tonumber(step.hold) or 0) * scale, token)
+                if not okStep then
+                    if State.MacroCancelToken == token then
+                        cancelMacro(stepReason)
+                        macroRefreshUI()
+                    end
+                    return
+                end
+            end
+
+            local waitSec = (tonumber(step.wait) or 0) * scale
+            if waitSec > 0 then
+                local okWait, waitReason = macroSleep(waitSec, token)
+                if not okWait then
+                    if State.MacroCancelToken == token then
+                        cancelMacro(waitReason)
+                        macroRefreshUI()
+                    end
+                    return
+                end
+            end
+        end
+
+        if State.MacroCancelToken == token then
+            State.MacroRunning = false
+            State.MacroStatus = "PRONTA"
+            State.MacroCurrentName = ""
+            macroRefreshUI()
+        end
+    end)
+
+    return true
+end
+
+local function cancelMacroIfNeededByState()
+    if not State.MacroRunning then return end
+    local token = State.MacroCancelToken
+    local should, reason = macroShouldCancel(token)
+    if should and State.MacroCancelToken == token then
+        cancelMacro(reason)
+        macroRefreshUI()
+    end
+end
+
+-- ============================ HITBOX EXPANDER (SEGURO) ============================
+local OriginalHRPSize = {}    -- [Player] = {Size=Vector3, Transparency=number, CanCollide=bool, Massless=bool}
+local ExpandedHRPPlayers = {} -- [Player] = true
+
+local function getOriginalHRPSizeValue(plr)
+    local orig = OriginalHRPSize[plr]
+    if typeof(orig) == "Vector3" then
+        return orig
+    end
+    if type(orig) == "table" and typeof(orig.Size) == "Vector3" then
+        return orig.Size
+    end
+    return nil
+end
+
+local function restoreOneExpandedHRP(plr)
+    if not plr then return end
+    local orig = OriginalHRPSize[plr]
+    if orig == nil then
+        ExpandedHRPPlayers[plr] = nil
+        return
+    end
+    local e = getParts(plr)
+    local hrp = e and e.root
+    if hrp and hrp.Parent then
+        pcall(function()
+            if type(orig) == "table" then
+                if typeof(orig.Size) == "Vector3" then hrp.Size = orig.Size end
+                if orig.Transparency ~= nil then hrp.Transparency = orig.Transparency end
+                if orig.CanCollide ~= nil then hrp.CanCollide = orig.CanCollide end
+                if orig.Massless ~= nil then hrp.Massless = orig.Massless end
+            elseif typeof(orig) == "Vector3" then
+                hrp.Size = orig
+                -- fallback seguro para HRP
+                hrp.Transparency = 1
+                hrp.CanCollide = false
+            end
+        end)
+    end
+    OriginalHRPSize[plr] = nil
+    ExpandedHRPPlayers[plr] = nil
+end
+
+local function restoreAllExpandedHRPs()
+    for plr, _ in pairs(ExpandedHRPPlayers) do
+        restoreOneExpandedHRP(plr)
+    end
+    for plr, _ in pairs(OriginalHRPSize) do
+        restoreOneExpandedHRP(plr)
+    end
+end
+
+local function applyHitboxExpander()
+    if not (Config.Enabled == true and Config.HitboxExpanderEnabled == true) then
+        restoreAllExpandedHRPs()
+        return
+    end
+
+    local myRoot = State.MyRoot
+    local maxDist = tonumber(Config.SelectionRadius) or 1200
+    local sizeN = tonumber(Config.HitboxExpandSize) or 7
+    local targetSize = Vector3.new(sizeN, sizeN, sizeN)
+    local seen = {}
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LP and isAllowed(plr) then
+            seen[plr] = true
+            local e = getParts(plr)
+            local hrp = e and e.root
+            local hum = e and e.hum
+            local alive = isAlive(plr)
+            local inSafe = isInSafeZone(plr)
+            local inRange = false
+            if hrp and hrp.Parent and myRoot and myRoot.Parent then
+                local okD, d = pcall(function() return (hrp.Position - myRoot.Position).Magnitude end)
+                inRange = okD and type(d) == "number" and d <= maxDist
+            end
+
+            if alive and (not inSafe) and inRange and hrp and hrp.Parent then
+                if OriginalHRPSize[plr] == nil then
+                    local okProps, props = pcall(function()
+                        return {
+                            Size = hrp.Size,
+                            Transparency = hrp.Transparency,
+                            CanCollide = hrp.CanCollide,
+                            Massless = hrp.Massless,
+                        }
+                    end)
+                    if okProps and type(props) == "table" and typeof(props.Size) == "Vector3" then
+                        OriginalHRPSize[plr] = props
+                    end
+                end
+                pcall(function()
+                    hrp.Size = targetSize
+                    hrp.Transparency = 1
+                    hrp.CanCollide = false
+                    hrp.Massless = true
+                end)
+                ExpandedHRPPlayers[plr] = true
+            else
+                if OriginalHRPSize[plr] ~= nil or ExpandedHRPPlayers[plr] then
+                    restoreOneExpandedHRP(plr)
+                end
+            end
+        end
+    end
+
+    -- limpa quem saiu/ficou inv?lido
+    for plr, _ in pairs(ExpandedHRPPlayers) do
+        if not seen[plr] then
+            restoreOneExpandedHRP(plr)
+        end
+    end
+    for plr, _ in pairs(OriginalHRPSize) do
+        if not seen[plr] then
+            restoreOneExpandedHRP(plr)
+        end
+    end
+end
+
+-- ============================ EMERG?NCIA M1 (1vX) ============================
+State.EmergencyBarrageUntil = State.EmergencyBarrageUntil or 0
+State.EmergencyBestTarget = State.EmergencyBestTarget or nil
+local EnemyCombatState = {} -- [Player] = { hp = number, stunned = bool }
+
+local function isEnemyStunnedSimple(p)
+    local e = getParts(p)
+    if not e then return false end
+    local hum = e.hum
+    local char = e.char
+    if hum and hum.Parent then
+        local okWS, ws = pcall(function() return hum.WalkSpeed end)
+        if okWS and type(ws) == "number" and ws <= 2 then
+            return true
+        end
+    end
+    if char and char.Parent then
+        local okAttr, stunnedAttr = pcall(function() return char:GetAttribute("Stun") end)
+        if okAttr and (stunnedAttr == true or (type(stunnedAttr) == "number" and stunnedAttr > 0)) then
+            return true
+        end
+        local okObj, stunObj = pcall(function() return char:FindFirstChild("Stun") end)
+        if okObj and stunObj ~= nil then
+            return true
+        end
+    end
+    return false
+end
+
+local function updateEmergencyBarrageState()
+    if not (Config.Enabled == true and Config.EmergencyM1Enabled == true) then
+        State.EmergencyBestTarget = nil
+        State.EmergencyBarrageUntil = 0
+        -- reseta baseline para evitar falso disparo ao religar
+        for k, _ in pairs(EnemyCombatState) do
+            EnemyCombatState[k] = nil
+        end
+        return
+    end
+
+    local myRoot = State.MyRoot
+    if not (myRoot and myRoot.Parent) then return end
+
+    local range = tonumber(Config.EmergencyM1Range) or 42
+    local bestPlr = nil
+    local bestDist = math.huge
+    local triggered = false
+    local seen = {}
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        seen[plr] = true
+        if plr ~= LP and isAllowed(plr) and isAlive(plr) and (not isInSafeZone(plr)) then
+            local e = getParts(plr)
+            local hrp = e and e.root
+            local hum = e and e.hum
+            if hrp and hrp.Parent and hum and hum.Parent then
+                local okD, d = pcall(function() return (hrp.Position - myRoot.Position).Magnitude end)
+                local dist = (okD and type(d) == "number") and d or math.huge
+                if dist <= range then
+                    local okHP, hp = pcall(function() return hum.Health end)
+                    hp = (okHP and type(hp) == "number") and hp or nil
+                    local stunnedNow = isEnemyStunnedSimple(plr)
+
+                    local st = EnemyCombatState[plr]
+                    if not st then
+                        st = { hp = hp, stunned = stunnedNow }
+                        EnemyCombatState[plr] = st
+                    else
+                        if hp ~= nil and st.hp ~= nil and hp < st.hp - 0.01 then
+                            triggered = true
+                            if dist < bestDist then
+                                bestDist = dist
+                                bestPlr = plr
+                            end
+                        end
+                        if stunnedNow and (st.stunned ~= true) then
+                            triggered = true
+                            if dist < bestDist then
+                                bestDist = dist
+                                bestPlr = plr
+                            end
+                        end
+                        st.hp = hp
+                        st.stunned = stunnedNow
+                    end
+
+                    -- fallback: se j? em barragem, mant?m prefer?ncia no mais pr?ximo dentro do range
+                    if bestPlr == nil and dist < bestDist then
+                        bestDist = dist
+                        bestPlr = plr
+                    end
+                else
+                    -- fora do range: limpa baseline para n?o disparar falso ao reentrar
+                    EnemyCombatState[plr] = nil
+                end
+            else
+                EnemyCombatState[plr] = nil
+            end
+        else
+            EnemyCombatState[plr] = nil
+        end
+    end
+
+    for plr, _ in pairs(EnemyCombatState) do
+        if not seen[plr] then
+            EnemyCombatState[plr] = nil
+        end
+    end
+
+    if triggered then
+        local dur = tonumber(Config.EmergencyBarrageDuration) or 1.5
+        State.EmergencyBarrageUntil = nowClock() + math.clamp(dur, 0.2, 3.0)
+        if bestPlr then
+            State.EmergencyBestTarget = bestPlr
+        end
+    end
+
+    -- se barragem ativa mas alvo preferido ficou inv?lido, troca para o mais pr?ximo v?lido
+    if (tonumber(State.EmergencyBarrageUntil) or 0) > nowClock() then
+        local pref = State.EmergencyBestTarget
+        if not (pref and isAllowed(pref) and isAlive(pref) and (not isInSafeZone(pref))) then
+            State.EmergencyBestTarget = bestPlr
+        end
+    else
+        State.EmergencyBestTarget = nil
+    end
+end
+
 local function doTriggerClick()
     -- Feature-detected (executor dependent). Falha silenciosa se não suportado.
     local did = false
@@ -2007,95 +2885,494 @@ local function doTriggerClick()
     return did
 end
 
+-- ============================ KILL AURA (AUTO-ATTACK 360°) ============================
+State.LastKillAuraAt = tonumber(State.LastKillAuraAt) or 0
+State.KillAuraTarget = State.KillAuraTarget or nil
+State.KillAuraLastMode = State.KillAuraLastMode or "none"
+State.KillAuraDidPhysThisTick = false
+
+local KillAuraNet = {
+    ready = false,
+    lastScanAt = 0,
+    regAttack = nil,
+    regHit = nil,
+    rigCtrl = nil,
+}
+
+local function killAuraResolveNetNode(netObj, keyName)
+    if netObj == nil then return nil end
+    local v = nil
+    pcall(function()
+        if type(netObj) == "table" then
+            v = netObj[keyName]
+        end
+    end)
+    if v ~= nil then return v end
+    pcall(function()
+        if typeof(netObj) == "Instance" then
+            v = netObj:FindFirstChild(keyName, true)
+        end
+    end)
+    return v
+end
+
+local function refreshKillAuraNet(force)
+    local now = nowClock()
+    if (not force) and KillAuraNet.ready and (now - (tonumber(KillAuraNet.lastScanAt) or 0) < 5) then
+        return
+    end
+    KillAuraNet.lastScanAt = now
+    KillAuraNet.ready = true
+
+    local RS = nil
+    pcall(function() RS = game:GetService("ReplicatedStorage") end)
+    if not RS then return end
+
+    local modules = nil
+    pcall(function() modules = RS:FindFirstChild("Modules") end)
+    local net = nil
+    pcall(function()
+        if modules then net = modules:FindFirstChild("Net") end
+    end)
+
+    local regAttack = nil
+    local regHit = nil
+    local rigCtrl = nil
+
+    -- Caminho pedido: Modules.Net["RE/RegisterAttack"] / ["RE/RegisterHit"]
+    if net then
+        -- Caso Net seja ModuleScript que retorna tabela
+        if net:IsA("ModuleScript") then
+            local okReq, netTbl = pcall(require, net)
+            if okReq and type(netTbl) == "table" then
+                regAttack = killAuraResolveNetNode(netTbl, "RE/RegisterAttack")
+                regHit = killAuraResolveNetNode(netTbl, "RE/RegisterHit")
+            end
+        end
+        -- Caso Net seja pasta/objeto com filhos
+        if regAttack == nil then regAttack = killAuraResolveNetNode(net, "RE/RegisterAttack") end
+        if regHit == nil then regHit = killAuraResolveNetNode(net, "RE/RegisterHit") end
+        -- fallback nomes comuns
+        if regAttack == nil then
+            pcall(function() regAttack = net:FindFirstChild("RegisterAttack", true) end)
+        end
+        if regHit == nil then
+            pcall(function() regHit = net:FindFirstChild("RegisterHit", true) end)
+        end
+    end
+
+    -- Fallback global por nome (busca limitada)
+    if regAttack == nil then
+        pcall(function() regAttack = RS:FindFirstChild("RE/RegisterAttack", true) end)
+    end
+    if regHit == nil then
+        pcall(function() regHit = RS:FindFirstChild("RE/RegisterHit", true) end)
+    end
+    if regAttack == nil then
+        pcall(function() regAttack = RS:FindFirstChild("RegisterAttack", true) end)
+    end
+    if regHit == nil then
+        pcall(function() regHit = RS:FindFirstChild("RegisterHit", true) end)
+    end
+
+    -- RigControllerEvent (fallback remoto comum)
+    pcall(function() rigCtrl = RS:FindFirstChild("RigControllerEvent", true) end)
+    if rigCtrl == nil then
+        pcall(function()
+            local remotes = RS:FindFirstChild("Remotes")
+            if remotes then rigCtrl = remotes:FindFirstChild("RigControllerEvent", true) end
+        end)
+    end
+
+    if regAttack ~= nil then KillAuraNet.regAttack = regAttack end
+    if regHit ~= nil then KillAuraNet.regHit = regHit end
+    if rigCtrl ~= nil then KillAuraNet.rigCtrl = rigCtrl end
+end
+
+local function killAuraIsValidTarget(plr, myRoot, maxDist)
+    if not plr or plr == LP then return false, nil, nil end
+    if not isAllowed(plr) then return false, nil, nil end
+    if not isAlive(plr) then return false, nil, nil end
+    if isInSafeZone(plr) then return false, nil, nil end
+    if hasForceField(plr) then return false, nil, nil end
+
+    local e = getParts(plr)
+    local hrp = e and e.root
+    if not (hrp and hrp.Parent and myRoot and myRoot.Parent) then return false, nil, e end
+
+    local dist = math.huge
+    local okD, d = pcall(function() return (hrp.Position - myRoot.Position).Magnitude end)
+    if okD and type(d) == "number" then dist = d end
+    if dist > (tonumber(maxDist) or 42) then return false, dist, e end
+    return true, dist, e
+end
+
+local function getKillAuraCandidates(maxDist)
+    local out = {}
+    local myRoot = State.MyRoot
+    if not (myRoot and myRoot.Parent) then return out end
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        local ok, dist, e = killAuraIsValidTarget(plr, myRoot, maxDist)
+        if ok then
+            table.insert(out, { player = plr, dist = dist, e = e })
+        end
+    end
+
+    table.sort(out, function(a, b)
+        return (tonumber(a.dist) or math.huge) < (tonumber(b.dist) or math.huge)
+    end)
+    return out
+end
+
+local function getKillAuraTargetPart(e)
+    if not e then return nil end
+    local part = e.torso or e.root or e.head
+    if part and part.Parent then return part end
+    local char = e.char
+    if char and char.Parent then
+        local p = char:FindFirstChild("UpperTorso") or char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Head")
+        if p and p.Parent then return p end
+    end
+    return nil
+end
+
+local function killAuraFaceTargetYaw(targetPart, dt)
+    -- Fallback camada 2: gira suavemente só o Yaw do HRP (sem mexer câmera)
+    local myRoot = State.MyRoot
+    if not (myRoot and myRoot.Parent and targetPart and targetPart.Parent) then return false end
+    local myPos = myRoot.Position
+    local tPos = targetPart.Position
+    local flat = Vector3.new(tPos.X - myPos.X, 0, tPos.Z - myPos.Z)
+    if flat.Magnitude < 0.05 then return false end
+
+    local ok = pcall(function()
+        local cur = myRoot.CFrame
+        local desired = CFrame.lookAt(myPos, myPos + flat.Unit)
+        local alpha = 0.35
+        if type(dt) == "number" then
+            alpha = math.clamp(dt * 18, 0.20, 0.55)
+        end
+        local blended = cur:Lerp(desired, alpha)
+        local _, y, _ = blended:ToOrientation()
+        myRoot.CFrame = CFrame.new(myPos) * CFrame.Angles(0, y, 0)
+    end)
+    return ok
+end
+
+local function killAuraActivateTool()
+    local tool = getEquippedTool()
+    if not (tool and tool.Parent) then return false end
+    local ok = pcall(function()
+        tool:Activate()
+    end)
+    return ok
+end
+
+local function killAuraTryRemoteAttack(candidates)
+    refreshKillAuraNet(false)
+
+    local regAttack = KillAuraNet.regAttack
+    local regHit = KillAuraNet.regHit
+    local rigCtrl = KillAuraNet.rigCtrl
+    local did = false
+
+    -- Coleta partes válidas (HRP/UpperTorso) dos inimigos dentro do range
+    local targets = {}
+    local firstTargetPart = nil
+    for _, info in ipairs(candidates) do
+        local part = getKillAuraTargetPart(info.e)
+        if part and part.Parent then
+            table.insert(targets, part)
+            if not firstTargetPart then firstTargetPart = part end
+        end
+    end
+    if not firstTargetPart then return false end
+
+    -- Camada 1: RegisterAttack / RegisterHit (Blox Fruits) via pcall
+    if regAttack and (typeof(regAttack) == "Instance") and regAttack:IsA("RemoteEvent") then
+        local okA = pcall(function() regAttack:FireServer(0) end)
+        if not okA then
+            pcall(function() regAttack:FireServer() end)
+        end
+        did = okA or did
+    elseif regAttack and type(regAttack) == "table" and type(regAttack.FireServer) == "function" then
+        pcall(function() regAttack:FireServer(0) end)
+        did = true
+    end
+
+    if regHit and (typeof(regHit) == "Instance") and regHit:IsA("RemoteEvent") then
+        -- tentativa formato comum 1: (targetPart, {targetParts})
+        local okH = pcall(function()
+            regHit:FireServer(firstTargetPart, targets)
+        end)
+        if not okH then
+            -- tentativa formato comum 2
+            pcall(function()
+                regHit:FireServer(firstTargetPart, {firstTargetPart})
+            end)
+        end
+        did = okH or did
+    elseif regHit and type(regHit) == "table" and type(regHit.FireServer) == "function" then
+        pcall(function() regHit:FireServer(firstTargetPart, targets) end)
+        did = true
+    end
+
+    -- RigControllerEvent como fallback remoto (se detectado)
+    if (not did) and rigCtrl and typeof(rigCtrl) == "Instance" and rigCtrl:IsA("RemoteEvent") then
+        local okR = pcall(function()
+            rigCtrl:FireServer("weaponChange", tostring((getEquippedTool() and getEquippedTool().Name) or ""))
+        end)
+        if not okR then
+            pcall(function() rigCtrl:FireServer("hit", targets, 1) end)
+        end
+        did = okR or did
+    end
+
+    if not did then
+        -- Tool:Activate() ainda conta como tentativa de disparo (camada 1/compat)
+        did = killAuraActivateTool()
+    end
+
+    return did
+end
+
+local function processKillAura(dt)
+    State.KillAuraDidPhysThisTick = false
+    State.KillAuraTarget = nil
+    State.KillAuraLastMode = State.KillAuraLastMode or "none"
+
+    if not (Config.Enabled == true and Config.KillAuraEnabled == true) then
+        return
+    end
+    if State.Stopped then return end
+    if isLocalPlayerStunned(State.MyHum, State.MyRoot, (LP and LP.Character)) then
+        return
+    end
+
+    -- Bloqueado em frutas: só melee/sword (soco/espada). Sem tool equipada = não ataca.
+    local slotType = tostring(getActiveSlotType() or "none"):lower()
+    if not (slotType == "melee" or slotType == "sword") then
+        return
+    end
+    local equippedTool = getEquippedTool()
+    if not (equippedTool and equippedTool:IsA("Tool")) then
+        return
+    end
+    -- Proteção extra: não acionar em tool de fruta/gun por engano
+    local tType = nil
+    pcall(function()
+        if type(inferToolType) == "function" then
+            local tt = inferToolType(equippedTool)
+            if type(tt) == "string" then tType = tt end
+        end
+    end)
+    if type(tType) == "string" then
+        tType = string.lower(tType)
+        if tType == "fruit" or tType == "gun" then
+            return
+        end
+    end
+
+    local myRoot = State.MyRoot
+    if not (myRoot and myRoot.Parent) then return end
+
+    local range = math.clamp(tonumber(Config.KillAuraRange) or 42, 5, 42)
+    local candidates = getKillAuraCandidates(range)
+    if #candidates == 0 then return end
+
+    local now = nowClock()
+    local baseCd = tonumber(Config.KillAuraCooldown) or 0.065
+    local jitter = math.random() * (tonumber(Config.KillAuraJitter) or 0.01)
+    local cd = math.max(0.03, baseCd + jitter)
+    if (now - (tonumber(State.LastKillAuraAt) or 0)) < cd then
+        return
+    end
+
+    State.LastKillAuraAt = now
+    State.KillAuraTarget = candidates[1].player
+
+    -- Camada 1: remote direto / framework (sem girar câmera)
+    local remoteDid = false
+    local okRemote, remoteRes = pcall(function()
+        return killAuraTryRemoteAttack(candidates)
+    end)
+    if okRemote and remoteRes == true then
+        remoteDid = true
+        State.KillAuraLastMode = "remote"
+    end
+
+    -- Camada 2 (fallback universal garantido): yaw suave + Tool:Activate() + clique M1
+    -- Se a camada 1 não registrou (ou para garantir 100%), aplica fallback no alvo mais próximo <= 35 studs.
+    local fallbackRange = math.clamp(tonumber(Config.KillAuraFallbackRange) or 35, 5, 42)
+    local nearest = candidates[1]
+    if nearest and nearest.e and (tonumber(nearest.dist) or math.huge) <= fallbackRange then
+        local targetPart = getKillAuraTargetPart(nearest.e)
+        if targetPart and targetPart.Parent then
+            pcall(function() killAuraFaceTargetYaw(targetPart, dt) end)
+        end
+
+        local activated = killAuraActivateTool()
+
+        -- Clique M1 físico (mouse1click / VirtualInputManager) como fallback garantido
+        local clicked = false
+        local okClick, clickRes = pcall(function() return doTriggerClick() end)
+        if okClick and clickRes == true then
+            clicked = true
+        end
+
+        if activated or clicked then
+            State.KillAuraDidPhysThisTick = true
+            State.KillAuraLastMode = remoteDid and "remote+fallback" or "fallback"
+            -- evita duplo clique com processTriggerM1 no mesmo frame
+            State.LastTriggerAt = now
+        elseif remoteDid then
+            State.KillAuraLastMode = "remote"
+        end
+    else
+        -- Sem alvo no range de yaw fallback (35-42 studs): tenta remote já feito; fallback mínimo sem yaw
+        if remoteDid then
+            State.KillAuraLastMode = "remote"
+        else
+            local activated = killAuraActivateTool()
+            local clicked = false
+            local okClick, clickRes = pcall(function() return doTriggerClick() end)
+            if okClick and clickRes == true then clicked = true end
+            if activated or clicked then
+                State.KillAuraDidPhysThisTick = true
+                State.KillAuraLastMode = "fallback"
+                State.LastTriggerAt = now
+            end
+        end
+    end
+end
+
+
 local getTargetSilhouetteRect -- forward decl (definida ap?s setup; usada por trigger/FOV)
 
 local function processTriggerM1()
     if not (Config.Enabled and Config.TriggerEnabled) then return end
     if State.Stopped then return end
-    if not State.Locked or not (State.AimPointRawPredicted or State.AimPoint) then return end
+    if isLocalPlayerStunned(State.MyHum, State.MyRoot, (LP and LP.Character)) then return end
 
-    local target = State.Locked
-    if not isAllowed(target) or not isAlive(target) then return end
-    if Config.TriggerIgnoreSafeZone ~= false and isInSafeZone(target) then return end
+    local now = nowClock()
+    local emergencyOn = (Config.EmergencyM1Enabled == true)
+    local barrageActive = emergencyOn and ((tonumber(State.EmergencyBarrageUntil) or 0) > now)
+    local rangeMax = emergencyOn and (tonumber(Config.EmergencyM1Range) or 42) or 28
+    local baseCd = emergencyOn and (tonumber(Config.EmergencyM1Cooldown) or 0.052) or (tonumber(Config.TriggerCooldown) or 0.08)
+    local jitter = emergencyOn and (math.random() * (tonumber(Config.EmergencyM1Jitter) or 0.006)) or 0
+    local cd = baseCd + jitter
+    if (now - (tonumber(State.LastTriggerAt) or 0)) < cd then return end
 
-    local flags = getTargetStateFlags(target)
-    if Config.TriggerIgnoreForceField ~= false and flags.forceField then return end
-
-    -- Regra r?gida: nunca Auto-M1 em Fruta (evita travar anima??o). S? melee/sword/gun.
+    -- Regra r?gida: nunca Auto-M1 em Fruta. S? melee/sword/gun.
     local slotType = tostring(getActiveSlotType() or "none"):lower()
     if slotType == "fruit" or slotType == "none" then return end
     if not (slotType == "melee" or slotType == "sword" or slotType == "gun") then return end
 
-    -- Apenas colado (dist?ncia 3D <= 28 studs) para dano extra limpo (ex.: ap?s Soru R)
-    local myRoot = State.MyRoot
-    local e = getParts(target)
-    local tPos = nil
-    if e and e.root and e.root.Parent then
-        tPos = e.root.Position
-    elseif typeof(State.LastKnownAimPos) == "Vector3" and State.LastKnownAimPlayer == target then
-        tPos = State.LastKnownAimPos
+    local function canTriggerOnTarget(target, allowBarrageFallback)
+        if not target or not isAllowed(target) or not isAlive(target) then return false end
+        if Config.TriggerIgnoreSafeZone ~= false and isInSafeZone(target) then return false end
+
+        local flags = getTargetStateFlags(target)
+        if Config.TriggerIgnoreForceField ~= false and flags.forceField then return false end
+
+        local myRoot = State.MyRoot
+        local e = getParts(target)
+        local tPos = nil
+        if e and e.root and e.root.Parent then
+            tPos = e.root.Position
+        elseif typeof(State.LastKnownAimPos) == "Vector3" and State.LastKnownAimPlayer == target then
+            tPos = State.LastKnownAimPos
+        end
+        local dist3D = math.huge
+        if myRoot and myRoot.Parent and typeof(tPos) == "Vector3" then
+            local d = (tPos - myRoot.Position).Magnitude
+            if type(d) == "number" and d == d then
+                dist3D = d
+            end
+        end
+        if dist3D > rangeMax then return false end
+
+        local cam = State.Camera or Workspace.CurrentCamera
+        local rect = nil
+        if target == State.Locked then
+            rect = State.FovSilhouetteRect
+        end
+        if not (rect and rect.visible) and type(getTargetSilhouetteRect) == "function" then
+            rect = getTargetSilhouetteRect(target)
+        end
+
+        local centerX, centerY
+        if cam then
+            local vs = cam.ViewportSize
+            local inset = getGuiInsetVec()
+            centerX = (vs.X * 0.5)
+            centerY = (vs.Y * 0.5)
+            _ = inset
+        else
+            local mp = getRawMouseLocation()
+            if typeof(mp) == "Vector2" then
+                centerX, centerY = mp.X, mp.Y
+            end
+        end
+
+        local inSilhouette = false
+        if rect and rect.visible and type(centerX) == "number" and type(centerY) == "number" then
+            inSilhouette = (centerX >= rect.xMin and centerX <= rect.xMax and centerY >= rect.yMin and centerY <= rect.yMax)
+        end
+
+        if not inSilhouette then
+            if Config.TriggerRequireOnScreen ~= false and target == State.Locked and State.AimScreenInFront ~= true then
+                -- locked target fora da frente/tela: s? permite fallback de silhueta em modo emerg?ncia se j? passou no rect
+            end
+            -- fallback (sem ret?ngulo projetado): usa dist?ncia do centro/cursor ao ponto de mira projetado
+            if target == State.Locked then
+                if Config.TriggerRequireOnScreen ~= false and State.AimScreenInFront ~= true then return false end
+                local mousePos = (Config.Enabled == true and State.Locked ~= nil and cam)
+                    and Vector2.new((cam.ViewportSize.X * 0.5), (cam.ViewportSize.Y * 0.5))
+                    or getRawMouseLocation()
+                local aimScreen = State.AimScreenPos
+                if typeof(mousePos) ~= "Vector2" or typeof(aimScreen) ~= "Vector2" then return false end
+                local dx = mousePos.X - aimScreen.X
+                local dy = mousePos.Y - aimScreen.Y
+                local pixelDist = math.sqrt(dx * dx + dy * dy)
+                local maxPx = tonumber(Config.TriggerMaxPixelRadius) or 14
+                if pixelDist > maxPx then return false end
+                inSilhouette = true
+            else
+                -- alvo de emerg?ncia n?o-lockado: exige silhueta real projetada no centro
+                return false
+            end
+        end
+
+        return inSilhouette
     end
-    local dist3D = tonumber(State.TargetDist) or math.huge
-    if myRoot and myRoot.Parent and typeof(tPos) == "Vector3" then
-        local d = (tPos - myRoot.Position).Magnitude
-        if type(d) == "number" and d == d then
-            dist3D = d
+
+    local target = State.Locked
+    if not (target and (State.AimPointRawPredicted or State.AimPoint)) then
+        -- sem lock: em barragem, tenta alvo vulner?vel mais pr?ximo (precisa estar na silhueta/centro)
+        if barrageActive and State.EmergencyBestTarget then
+            target = State.EmergencyBestTarget
+        else
+            return
         end
     end
-    if dist3D > 28 then return end
 
-    local now = nowClock()
-    local cd = tonumber(Config.TriggerCooldown) or 0.08
-    if (now - (tonumber(State.LastTriggerAt) or 0)) < cd then return end
-
-    -- TRIGGER M1 na ?rea da Silhueta (LockCenter = centro da tela = ponto de disparo):
-    -- dispara quando o centro da tela est? dentro da caixa/silhueta 2D projetada do jogador.
-    local cam = State.Camera or Workspace.CurrentCamera
-    local rect = State.FovSilhouetteRect
-    if not (rect and rect.visible) and type(getTargetSilhouetteRect) == "function" then
-        rect = getTargetSilhouetteRect(target)
+    if canTriggerOnTarget(target, barrageActive) then
+        State.LastTriggerAt = now
+        doTriggerClick()
+        return
     end
 
-    local centerX, centerY
-    if cam then
-        local vs = cam.ViewportSize
-        local inset = getGuiInsetVec()
-        centerX = (vs.X * 0.5)
-        centerY = (vs.Y * 0.5)
-        -- (centro real da viewport; LockCenter for?a o cursor aqui)
-        _ = inset
-    else
-        local mp = getRawMouseLocation()
-        if typeof(mp) == "Vector2" then
-            centerX, centerY = mp.X, mp.Y
+    -- Emerg?ncia 1vX: se o lock atual n?o estiver dispar?vel, tenta alvo vulner?vel mais pr?ximo
+    if barrageActive then
+        local emergencyTarget = State.EmergencyBestTarget
+        if emergencyTarget and emergencyTarget ~= target and canTriggerOnTarget(emergencyTarget, true) then
+            State.LastTriggerAt = now
+            doTriggerClick()
+            return
         end
     end
-
-    local inSilhouette = false
-    if rect and rect.visible and type(centerX) == "number" and type(centerY) == "number" then
-        inSilhouette = (centerX >= rect.xMin and centerX <= rect.xMax and centerY >= rect.yMin and centerY <= rect.yMax)
-    end
-
-    -- Fallback (sem ret?ngulo projetado): usa dist?ncia do centro/cursor ao ponto de mira projetado
-    if not inSilhouette then
-        if Config.TriggerRequireOnScreen ~= false and State.AimScreenInFront ~= true then return end
-        local mousePos = (Config.Enabled == true and State.Locked ~= nil and cam)
-            and Vector2.new((cam.ViewportSize.X * 0.5), (cam.ViewportSize.Y * 0.5))
-            or getRawMouseLocation()
-        local aimScreen = State.AimScreenPos
-        if typeof(mousePos) ~= "Vector2" or typeof(aimScreen) ~= "Vector2" then return end
-        local dx = mousePos.X - aimScreen.X
-        local dy = mousePos.Y - aimScreen.Y
-        local pixelDist = sqrt(dx * dx + dy * dy)
-        local maxPx = tonumber(Config.TriggerMaxPixelRadius) or 14
-        if pixelDist > maxPx then return end
-        inSilhouette = true
-    end
-
-    if not inSilhouette then return end
-
-    State.LastTriggerAt = now
-    doTriggerClick()
 end
 
 local function shouldAimbot()
@@ -2420,6 +3697,8 @@ local function setCurrentTarget(info)
         State.TargetAirborne = false
         State.TargetInvulnerable = false
         State.TargetInvulnReason = nil
+        -- Flick/Snap instant?neo de c?mera ao adquirir novo alvo (frente/costas 360?)
+        State.FlickSnapUntil = nowClock() + 0.12
     end
 
     State.TargetDist = info.dist or huge
@@ -2736,6 +4015,9 @@ local function resetTargetRuntimeState(opts)
     State.SkillSnapAt = 0
     State.PulseSnapFrames = 0
     State.SkillSnapUntil = 0
+    State.CombatSnapUntil = 0
+    State.LastCombatKeyCode = nil
+    State.LastCombatKeyAt = 0
     State.SoruSnapUntil = 0
     State.AoeGroundActive = false
     State.TargetOnGround = false
@@ -3532,12 +4814,27 @@ local function applyCameraLock(dt)
     local nativeLockActive = (Config.Enabled == true) and (lockedTarget ~= nil)
 
     if nativeLockActive then
-        -- Snap de disparo (M1/Z/X/C/V/F/R): durante SkillSnapUntil (0.22s) ganho maior para cravar no instante do ataque.
         local snapActive = (tonumber(State.SkillSnapUntil) or 0) > now
-        local speed = snapActive and -36 or -18
-        local alpha = 1 - math.exp(speed * dtClamped)
-        alpha = clamp(alpha, 0, 1)
+        local flickActive = (tonumber(State.FlickSnapUntil) or 0) > now
+        local combatSnapActive = (tonumber(State.CombatSnapUntil) or 0) > now
+        local dist3D = tonumber(State.TargetDist) or ((State.MyRoot and (aimPoint - State.MyRoot.Position).Magnitude) or 9999)
+        local activeSniperKey = getActiveSniperSkillKey()
+        local sniperSkillLock = (dist3D >= 45) and combatSnapActive and (activeSniperKey ~= nil) -- Z/X/C/V
 
+        local alpha
+        if snapActive or flickActive or sniperSkillLock then
+            -- Flick de engajamento (troca/alvo novo, 0.12s) ou SkillSnap: enquadra instantaneamente (alpha 1.0)
+            -- Fase 3: sniper skill (Z/X/C/V) em >=45 studs mant?m alpha 1.0 durante toda a janela (0.22s)
+            alpha = 1.0
+        else
+            -- CQC < 45 studs: ganho maior para n?o atrasar em Soru/giro r?pido colado
+            local speed = (dist3D < 45) and -42 or -18
+            alpha = 1 - math.exp(speed * dtClamped)
+            alpha = clamp(alpha, 0, 1)
+        end
+
+        -- Ponto de enquadramento da c?mera: aimPoint (alinhado ao disparo/LockCenter).
+        -- Em terrestre, o aimPoint din?mico j? privilegia hitbox limpa; em ar mant?m eixo direto.
         local cur = cam.CFrame.LookVector
         local newLook = cur:Lerp(want, alpha)
         if newLook.Magnitude < 1e-4 then newLook = want end
@@ -4146,6 +5443,48 @@ refreshPlayerList = function(force)
     for _, item in ipairs(list) do
         if item.allowed then allowedCount = allowedCount + 1 end
     end
+    -- Macro UI refresh (aba MACROS)
+    if type(State.RefreshMacroUI) == "function" then
+        pcall(State.RefreshMacroUI)
+    elseif hud.MacroStatusLbl then
+        local running = State.MacroRunning == true
+        local statusText = tostring(State.MacroStatus or "PRONTA")
+        hud.MacroStatusLbl.Text = "  STATUS: " .. statusText
+        hud.MacroStatusLbl.TextColor3 = running and K.warn or ((statusText == "PRONTA") and K.ok or K.soft)
+        hud.MacroStatusLbl.BackgroundColor3 = running and Color3.fromRGB(34, 28, 14) or K.sunken
+    end
+    if hud.MacroKeyBtn then
+        local keyName = "B"
+        pcall(function() keyName = (Config.MacroKey or Enum.KeyCode.B).Name or "B" end)
+        hud.MacroKeyBtn.Text = "TECLA MACRO: " .. tostring(keyName)
+    end
+    if hud.MacroTimingBtn then
+        local m = tostring(Config.MacroTimingMode or "padrao"):lower()
+        local label = "1.0x [PADR?O]"
+        if m == "turbo" then label = "0.85x [TURBO]" elseif m == "pingalto" or m == "ping_alto" or m == "alto" then label = "1.20x [PING ALTO]" end
+        hud.MacroTimingBtn.Text = "TIMING: " .. label
+    end
+    if hud.MacroRunBtn then
+        local running = State.MacroRunning == true
+        hud.MacroRunBtn.Text = running and "CANCELAR MACRO" or "EXECUTAR MACRO"
+        hud.MacroRunBtn.TextColor3 = running and K.warn or K.ok
+        hud.MacroRunBtn.BackgroundColor3 = running and Color3.fromRGB(40, 28, 12) or Color3.fromRGB(16, 28, 22)
+    end
+    if hud.MacroCombo1Btn and hud.MacroCombo2Btn and hud.MacroCombo3Btn then
+        local selected = tonumber(Config.MacroSelected) or 1
+        local function styleSel(btn, on)
+            btn.BackgroundColor3 = on and Color3.fromRGB(16, 32, 24) or K.field
+            btn.TextColor3 = on and K.ok or K.soft
+        end
+        styleSel(hud.MacroCombo1Btn, selected == 1)
+        styleSel(hud.MacroCombo2Btn, selected == 2)
+        styleSel(hud.MacroCombo3Btn, selected == 3)
+        local desc = "COMBO 1: SNIPER EXTENDER (Slot4>Z>Slot3>X>Slot1>Z>C hold)"
+        if selected == 2 then desc = "COMBO 2: RUSH SORU + CQC (R>Slot1>C>Z>Slot3>Z>X)" end
+        if selected == 3 then desc = "COMBO 3: FRUIT EXTENDER (Slot2>X>C>Slot1>Z>C>Slot3>X)" end
+        if hud.MacroDesc then hud.MacroDesc.Text = desc end
+    end
+
     if hud.CountLabel then
         hud.CountLabel.Text = string.format("%d/%d ON", allowedCount, total)
     end
@@ -4644,6 +5983,29 @@ updateHud = function()
         hud.TriggerBtn.BackgroundColor3 = on and Color3.fromRGB(16, 28, 22) or K.field
     end
 
+    if hud.KillAuraBtn then
+        local on = (Config.KillAuraEnabled == true)
+        local active = on and (Config.Enabled == true)
+        hud.KillAuraBtn.Text = on and "KILL AURA: ON" or "KILL AURA: OFF"
+        hud.KillAuraBtn.TextColor3 = active and K.ok or (on and K.warn or K.soft)
+        hud.KillAuraBtn.BackgroundColor3 = active and Color3.fromRGB(16, 28, 22) or (on and Color3.fromRGB(34, 28, 14) or K.field)
+    end
+    if hud.KillAuraInfoLbl then
+        local mode = tostring(State.KillAuraLastMode or "none")
+        local t = State.KillAuraTarget
+        local tName = (t and t.Name) or nil
+        if Config.KillAuraEnabled == true and Config.Enabled == true and tName then
+            hud.KillAuraInfoLbl.Text = "360 melee/sword <=42 | alvo: " .. tostring(tName) .. " [" .. mode .. "]"
+            hud.KillAuraInfoLbl.TextColor3 = K.ok
+        elseif Config.KillAuraEnabled == true and Config.Enabled ~= true then
+            hud.KillAuraInfoLbl.Text = "360 melee/sword <=42 | aguardando LALT (ON)"
+            hud.KillAuraInfoLbl.TextColor3 = K.warn
+        else
+            hud.KillAuraInfoLbl.Text = "360 melee/sword | <=42 studs | seguro"
+            hud.KillAuraInfoLbl.TextColor3 = K.dim
+        end
+    end
+
     if hud.AggrBtn then
         local on = Config.AggressiveSilent == true
         hud.AggrBtn.Text = on and "SKILL: ON" or "SKILL: OFF"
@@ -4663,6 +6025,42 @@ updateHud = function()
         hud.DashBtn.Text = on and "DASH+: ON" or "DASH+: OFF"
         hud.DashBtn.TextColor3 = on and K.ok or K.soft
         hud.DashBtn.BackgroundColor3 = on and Color3.fromRGB(16, 28, 22) or K.field
+    end
+
+    if hud.BrilhoBtn then
+        local on = (Config.BrightnessBalanceEnabled == true)
+        hud.BrilhoBtn.Text = on and "BRILHO: EQUILIBRADO" or "BRILHO: PADR?O"
+        hud.BrilhoBtn.TextColor3 = on and K.ok or K.soft
+        hud.BrilhoBtn.BackgroundColor3 = on and Color3.fromRGB(16, 28, 22) or K.field
+    end
+
+    if hud.AntiShakeBtn then
+        local on = (Config.AntiShakeEnabled == true)
+        hud.AntiShakeBtn.Text = on and "ANTI-TREMOR: ON" or "ANTI-TREMOR: OFF"
+        hud.AntiShakeBtn.TextColor3 = on and K.ok or K.soft
+        hud.AntiShakeBtn.BackgroundColor3 = on and Color3.fromRGB(16, 28, 22) or K.field
+    end
+
+    if hud.IslandVisionBtn then
+        local on = (Config.IslandVisionEnabled == true)
+        hud.IslandVisionBtn.Text = on and "VIS?O ILHAS: ON" or "VIS?O ILHAS: OFF"
+        hud.IslandVisionBtn.TextColor3 = on and K.ok or K.soft
+        hud.IslandVisionBtn.BackgroundColor3 = on and Color3.fromRGB(16, 28, 22) or K.field
+    end
+
+    if hud.HitboxBtn then
+        local on = (Config.HitboxExpanderEnabled == true)
+        hud.HitboxBtn.Text = on and "HITBOX+: ON" or "HITBOX+: OFF"
+        hud.HitboxBtn.TextColor3 = on and K.ok or K.soft
+        hud.HitboxBtn.BackgroundColor3 = on and Color3.fromRGB(16, 28, 22) or K.field
+    end
+
+    if hud.EmergencyM1Btn then
+        local on = (Config.EmergencyM1Enabled == true)
+        local barrage = on and ((tonumber(State.EmergencyBarrageUntil) or 0) > nowClock())
+        hud.EmergencyM1Btn.Text = (on and "M1 EMERG?NCIA: ON" or "M1 EMERG?NCIA: OFF") .. (barrage and " [!]" or "")
+        hud.EmergencyM1Btn.TextColor3 = barrage and K.warn or (on and K.ok or K.soft)
+        hud.EmergencyM1Btn.BackgroundColor3 = on and Color3.fromRGB(16, 28, 22) or K.field
     end
 
     if hud.PlayersToggleBtn then
@@ -4919,14 +6317,115 @@ createHud = function()
     toggleStroke.Color = K.hair
     toggleStroke.Thickness = 1
 
-    -- Status
+    -- ============================ TABS / CONTAINERS ============================
+    local function makeTabBtn(parent, txt, order, width)
+        local b = Instance.new("TextButton")
+        b.LayoutOrder = order
+        b.Size = UDim2.new(0, width or 92, 0, 24)
+        b.BackgroundColor3 = K.field
+        b.BorderSizePixel = 0
+        b.AutoButtonColor = false
+        b.Font = Enum.Font.GothamBold
+        b.TextSize = 10
+        b.TextColor3 = K.soft
+        b.Text = txt
+        b.Parent = parent
+        Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+        local st = Instance.new("UIStroke", b)
+        st.Color = K.hair
+        st.Thickness = 1
+        st.Parent = b
+        return b, st
+    end
+
+    local tabBar = Instance.new("Frame")
+    tabBar.Name = "TabBar"
+    tabBar.LayoutOrder = 2
+    tabBar.BackgroundColor3 = K.sunken
+    tabBar.BorderSizePixel = 0
+    tabBar.Size = UDim2.new(1, 0, 0, 34)
+    tabBar.Parent = root
+    Instance.new("UICorner", tabBar).CornerRadius = UDim.new(0, 10)
+    local tabBarStroke = Instance.new("UIStroke", tabBar)
+    tabBarStroke.Color = K.hair
+    tabBarStroke.Thickness = 1
+    local tabBarPad = Instance.new("UIPadding", tabBar)
+    tabBarPad.PaddingLeft = UDim.new(0, 6)
+    tabBarPad.PaddingRight = UDim.new(0, 6)
+    tabBarPad.PaddingTop = UDim.new(0, 5)
+    tabBarPad.PaddingBottom = UDim.new(0, 5)
+    local tabBarLayout = Instance.new("UIListLayout", tabBar)
+    tabBarLayout.FillDirection = Enum.FillDirection.Horizontal
+    tabBarLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    tabBarLayout.Padding = UDim.new(0, 6)
+    tabBarLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+
+    local tabMiraBtn, tabMiraStroke = makeTabBtn(tabBar, "MIRA", 1, 104)
+    local tabMacrosBtn, tabMacrosStroke = makeTabBtn(tabBar, "MACROS", 2, 110)
+    local tabSettingsBtn, tabSettingsStroke = makeTabBtn(tabBar, "SETTINGS", 3, 118)
+
+    local function makeTabContainer(name, order)
+        local f = Instance.new("Frame")
+        f.Name = name
+        f.LayoutOrder = order
+        f.BackgroundTransparency = 1
+        f.Size = UDim2.new(1, 0, 0, 0)
+        f.AutomaticSize = Enum.AutomaticSize.None
+        f.Visible = false
+        f.Parent = root
+        local l = Instance.new("UIListLayout", f)
+        l.SortOrder = Enum.SortOrder.LayoutOrder
+        l.Padding = UDim.new(0, 8)
+        return f
+    end
+
+    local contentMira = makeTabContainer("ContentMira", 3)
+    local contentMacros = makeTabContainer("ContentMacros", 4)
+    local contentSettings = makeTabContainer("ContentSettings", 5)
+
+    local CurrentTab = "mira"
+    local function setActiveTab(tabName)
+        CurrentTab = tostring(tabName or "mira"):lower()
+        local isMira = CurrentTab == "mira"
+        local isMacros = CurrentTab == "macros"
+        local isSettings = CurrentTab == "settings"
+
+        local function setTabVisible(frame, on)
+            if not frame then return end
+            frame.Visible = on
+            if on then
+                frame.AutomaticSize = Enum.AutomaticSize.Y
+                frame.Size = UDim2.new(1, 0, 0, 0)
+            else
+                frame.AutomaticSize = Enum.AutomaticSize.None
+                frame.Size = UDim2.new(1, 0, 0, 0)
+            end
+        end
+
+        setTabVisible(contentMira, isMira)
+        setTabVisible(contentMacros, isMacros)
+        setTabVisible(contentSettings, isSettings)
+
+        local function styleTab(btn, st, active)
+            btn.BackgroundColor3 = active and Color3.fromRGB(16, 32, 24) or K.field
+            btn.TextColor3 = active and K.ok or K.soft
+            st.Color = active and K.ok or K.hair
+            st.Thickness = active and 1 or 1
+        end
+        styleTab(tabMiraBtn, tabMiraStroke, isMira)
+        styleTab(tabMacrosBtn, tabMacrosStroke, isMacros)
+        styleTab(tabSettingsBtn, tabSettingsStroke, isSettings)
+    end
+
+    -- ============================ ABA MIRA ============================
+    -- Status (alvo atual)
     local status = Instance.new("Frame")
     status.Name = "Status"
-    status.LayoutOrder = 2
+    status.LayoutOrder = 1
     status.BackgroundColor3 = K.sunken
     status.BorderSizePixel = 0
     status.Size = UDim2.new(1, 0, 0, 60)
-    status.Parent = root
+    status.Parent = contentMira
     Instance.new("UICorner", status).CornerRadius = UDim.new(0, 10)
     local statusStroke = Instance.new("UIStroke", status)
     statusStroke.Color = K.hair
@@ -4996,16 +6495,16 @@ createHud = function()
     hintLine.TextSize = 9
     hintLine.TextXAlignment = Enum.TextXAlignment.Left
     hintLine.TextColor3 = Color3.fromRGB(95, 95, 105)
-    hintLine.Text = "LALT: ON/OFF | G: TROCAR ALVO | T: TRIGGER M1 | RCTRL: MENU"
+    hintLine.Text = "LALT: ON/OFF | G: TROCAR ALVO | B: MACRO | RCTRL: MENU"
     hintLine.Parent = status
 
-    -- Controls
+    -- Controls (PLAYERS / lock)
     local controls = Instance.new("Frame")
     controls.Name = "Controls"
-    controls.LayoutOrder = 3
+    controls.LayoutOrder = 2
     controls.BackgroundTransparency = 1
     controls.Size = UDim2.new(1, 0, 0, 24)
-    controls.Parent = root
+    controls.Parent = contentMira
 
     local controlsLayout = Instance.new("UIListLayout")
     controlsLayout.FillDirection = Enum.FillDirection.Horizontal
@@ -5053,13 +6552,13 @@ createHud = function()
     -- Player list
     local listWrap = Instance.new("Frame")
     listWrap.Name = "ListWrap"
-    listWrap.LayoutOrder = 4
+    listWrap.LayoutOrder = 3
     listWrap.BackgroundColor3 = K.sunken
     listWrap.BorderSizePixel = 0
     listWrap.Size = Config.PlayerListOpen and UDim2.new(1, 0, 0, (Config.MaxListHeight or 280)) or UDim2.new(1, 0, 0, 0)
     listWrap.ClipsDescendants = true
     listWrap.Visible = Config.PlayerListOpen
-    listWrap.Parent = root
+    listWrap.Parent = contentMira
     Instance.new("UICorner", listWrap).CornerRadius = UDim.new(0, 10)
     local listStroke = Instance.new("UIStroke", listWrap)
     listStroke.Color = K.hair
@@ -5091,10 +6590,10 @@ createHud = function()
     -- Aura do alvo (cores)
     local auraRow = Instance.new("Frame")
     auraRow.Name = "AuraRow"
-    auraRow.LayoutOrder = 5
+    auraRow.LayoutOrder = 4
     auraRow.BackgroundTransparency = 1
     auraRow.Size = UDim2.new(1, 0, 0, 20)
-    auraRow.Parent = root
+    auraRow.Parent = contentMira
 
     local auraLayout = Instance.new("UIListLayout")
     auraLayout.FillDirection = Enum.FillDirection.Horizontal
@@ -5156,11 +6655,11 @@ createHud = function()
         table.insert(auraButtons, {btn = btn, stroke = st, color = def.color})
 
         btn.MouseButton1Click:Connect(function()
-            -- Cor global: aplica de uma vez s? no script inteiro (aura + anel FOV) para todos os slots
+            -- Cor global: aplica de uma vez só no script inteiro (aura + anel FOV) para todos os slots
             local slotKey = getActiveSlotType()
             setGlobalAuraColor(def.color, slotKey)
 
-            -- Atualiza aura/anel na hora (se invulner?vel, updateHighlight mant?m cinza e restaura depois)
+            -- Atualiza aura/anel na hora (se invulnerável, updateHighlight mantém cinza e restaura depois)
             updateHighlight()
             updateFovCircle()
             refreshAuraButtons()
@@ -5171,72 +6670,23 @@ createHud = function()
 
     refreshAuraButtons()
 
-    -- Footer
-    local footer = Instance.new("Frame")
-    footer.Name = "Footer"
-    footer.LayoutOrder = 6
-    footer.BackgroundTransparency = 1
-    footer.Size = UDim2.new(1, 0, 0, 102)
-    footer.Parent = root
+    -- MIRA: FOV / Anel / Trigger
+    local miraRow = Instance.new("Frame")
+    miraRow.Name = "MiraRow"
+    miraRow.LayoutOrder = 5
+    miraRow.BackgroundTransparency = 1
+    miraRow.Size = UDim2.new(1, 0, 0, 24)
+    miraRow.Parent = contentMira
+    local miraRowLayout = Instance.new("UIListLayout", miraRow)
+    miraRowLayout.FillDirection = Enum.FillDirection.Horizontal
+    miraRowLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    miraRowLayout.Padding = UDim.new(0, 6)
+    miraRowLayout.VerticalAlignment = Enum.VerticalAlignment.Center
 
-    local footerLayout = Instance.new("UIListLayout")
-    footerLayout.FillDirection = Enum.FillDirection.Vertical
-    footerLayout.SortOrder = Enum.SortOrder.LayoutOrder
-    footerLayout.Padding = UDim.new(0, 6)
-    footerLayout.Parent = footer
-
-    local footerRow1 = Instance.new("Frame")
-    footerRow1.Name = "Row1"
-    footerRow1.LayoutOrder = 1
-    footerRow1.BackgroundTransparency = 1
-    footerRow1.Size = UDim2.new(1, 0, 0, 22)
-    footerRow1.Parent = footer
-    local footerRow1Layout = Instance.new("UIListLayout")
-    footerRow1Layout.FillDirection = Enum.FillDirection.Horizontal
-    footerRow1Layout.SortOrder = Enum.SortOrder.LayoutOrder
-    footerRow1Layout.Padding = UDim.new(0, 6)
-    footerRow1Layout.Parent = footerRow1
-
-    local footerRow2 = Instance.new("Frame")
-    footerRow2.Name = "Row2"
-    footerRow2.LayoutOrder = 2
-    footerRow2.BackgroundTransparency = 1
-    footerRow2.Size = UDim2.new(1, 0, 0, 22)
-    footerRow2.Parent = footer
-    local footerRow2Layout = Instance.new("UIListLayout")
-    footerRow2Layout.FillDirection = Enum.FillDirection.Horizontal
-    footerRow2Layout.SortOrder = Enum.SortOrder.LayoutOrder
-    footerRow2Layout.Padding = UDim.new(0, 6)
-    footerRow2Layout.Parent = footerRow2
-
-    local footerRow3 = Instance.new("Frame")
-    footerRow3.Name = "Row3"
-    footerRow3.LayoutOrder = 3
-    footerRow3.BackgroundTransparency = 1
-    footerRow3.Size = UDim2.new(1, 0, 0, 22)
-    footerRow3.Parent = footer
-    local footerRow3Layout = Instance.new("UIListLayout")
-    footerRow3Layout.FillDirection = Enum.FillDirection.Horizontal
-    footerRow3Layout.SortOrder = Enum.SortOrder.LayoutOrder
-    footerRow3Layout.Padding = UDim.new(0, 6)
-    footerRow3Layout.Parent = footerRow3
-
-    local footerRow4 = Instance.new("Frame")
-    footerRow4.Name = "Row4"
-    footerRow4.LayoutOrder = 4
-    footerRow4.BackgroundTransparency = 1
-    footerRow4.Size = UDim2.new(1, 0, 0, 22)
-    footerRow4.Parent = footer
-    local footerRow4Layout = Instance.new("UIListLayout")
-    footerRow4Layout.FillDirection = Enum.FillDirection.Horizontal
-    footerRow4Layout.SortOrder = Enum.SortOrder.LayoutOrder
-    footerRow4Layout.Padding = UDim.new(0, 6)
-    footerRow4Layout.Parent = footerRow4
-
-    local function makeFooterBtn(parent, text, width, order)
+    local function makeBtn(parent, text, width, order, h)
         local b = Instance.new("TextButton")
         b.LayoutOrder = order
-        b.Size = UDim2.new(0, width, 0, 22)
+        b.Size = UDim2.new(0, width, 0, h or 22)
         b.BackgroundColor3 = K.field
         b.BorderSizePixel = 0
         b.AutoButtonColor = false
@@ -5252,27 +6702,185 @@ createHud = function()
         return b
     end
 
-    local camBtn = makeFooterBtn(footerRow1, "CAM: ASSIST", 76, 1)
-    local silentBtn = makeFooterBtn(footerRow1, "SILENT: ON", 72, 2)
-    local wallBtn = makeFooterBtn(footerRow1, "WALL: ON", 60, 3)
-    local predBtn = makeFooterBtn(footerRow1, "PRED: ON", 60, 4)
-    local modeBtn = makeFooterBtn(footerRow1, "AUTO", 58, 5)
+    local fovBtn = makeBtn(miraRow, "FOV: 115px [CIRÚRGICO]", 150, 1, 22)
+    local fovRingBtn = makeBtn(miraRow, "ANEL FOV: SEMPRE", 118, 2, 22)
+    local triggerBtn = makeBtn(miraRow, "TRIGGER M1: ON", 110, 3, 22)
 
-    local aimModeBtn = makeFooterBtn(footerRow2, "AIM: AUTO", 76, 1)
-    local priorityBtn = makeFooterBtn(footerRow2, "PRIORITY: SMART", 96, 2)
-    local distInfoBtn = makeFooterBtn(footerRow2, "RANGE: 1200", 74, 3)
-    local cursorBtn = makeFooterBtn(footerRow2, "CURSOR: SHOW", 80, 4)
+    local miraRow2 = Instance.new("Frame")
+    miraRow2.Name = "MiraRow2"
+    miraRow2.LayoutOrder = 6
+    miraRow2.BackgroundTransparency = 1
+    miraRow2.Size = UDim2.new(1, 0, 0, 24)
+    miraRow2.Parent = contentMira
+    local miraRow2Layout = Instance.new("UIListLayout", miraRow2)
+    miraRow2Layout.FillDirection = Enum.FillDirection.Horizontal
+    miraRow2Layout.SortOrder = Enum.SortOrder.LayoutOrder
+    miraRow2Layout.Padding = UDim.new(0, 6)
+    miraRow2Layout.VerticalAlignment = Enum.VerticalAlignment.Center
 
-    local slotBtn = makeFooterBtn(footerRow3, "SLOT: AUTO", 86, 1)
-    local followBtn = makeFooterBtn(footerRow3, "FOLLOW: ON", 80, 2)
-    local velBtn = makeFooterBtn(footerRow3, "VEL: AUTO", 84, 3)
-    local triggerBtn = makeFooterBtn(footerRow3, "TRIGGER M1: OFF", 96, 4)
-    local aggrBtn = makeFooterBtn(footerRow3, "SKILL: ON", 72, 5)
+    local killAuraBtn = makeBtn(miraRow2, "KILL AURA: OFF", 118, 1, 22)
+    local killAuraInfoLbl = Instance.new("TextLabel")
+    killAuraInfoLbl.Name = "KillAuraInfo"
+    killAuraInfoLbl.LayoutOrder = 2
+    killAuraInfoLbl.BackgroundTransparency = 1
+    killAuraInfoLbl.Size = UDim2.new(1, -124, 0, 22)
+    killAuraInfoLbl.Font = Enum.Font.Gotham
+    killAuraInfoLbl.TextSize = 9
+    killAuraInfoLbl.TextXAlignment = Enum.TextXAlignment.Left
+    killAuraInfoLbl.TextColor3 = K.dim
+    killAuraInfoLbl.Text = "360 melee/sword | <=42 studs | seguro"
+    killAuraInfoLbl.Parent = miraRow2
 
-    local fovBtn = makeFooterBtn(footerRow4, "FOV: 115px", 92, 1)
-    local fovRingBtn = makeFooterBtn(footerRow4, "ANEL FOV: SEMPRE", 118, 2)
-    local speedBtn = makeFooterBtn(footerRow4, "SPEED 1.77X: ON", 96, 3)
-    local dashBtn = makeFooterBtn(footerRow4, "DASH+: ON", 76, 4)
+    -- ============================ ABA MACROS ============================
+    local macroTitle = Instance.new("TextLabel")
+    macroTitle.Name = "MacroTitle"
+    macroTitle.LayoutOrder = 1
+    macroTitle.BackgroundTransparency = 1
+    macroTitle.Size = UDim2.new(1, 0, 0, 16)
+    macroTitle.Font = Enum.Font.GothamBold
+    macroTitle.TextSize = 11
+    macroTitle.TextXAlignment = Enum.TextXAlignment.Left
+    macroTitle.TextColor3 = K.text
+    macroTitle.Text = "COMBOS AUTOMÁTICOS (executor assíncrono)"
+    macroTitle.Parent = contentMacros
+
+    local macroStatusLbl = Instance.new("TextLabel")
+    macroStatusLbl.Name = "MacroStatus"
+    macroStatusLbl.LayoutOrder = 2
+    macroStatusLbl.BackgroundColor3 = K.sunken
+    macroStatusLbl.BorderSizePixel = 0
+    macroStatusLbl.Size = UDim2.new(1, 0, 0, 28)
+    macroStatusLbl.Font = Enum.Font.GothamBold
+    macroStatusLbl.TextSize = 10
+    macroStatusLbl.TextXAlignment = Enum.TextXAlignment.Left
+    macroStatusLbl.TextColor3 = K.ok
+    macroStatusLbl.Text = "  STATUS: PRONTA"
+    macroStatusLbl.Parent = contentMacros
+    Instance.new("UICorner", macroStatusLbl).CornerRadius = UDim.new(0, 8)
+    local macroStatusStroke = Instance.new("UIStroke", macroStatusLbl)
+    macroStatusStroke.Color = K.hair
+    macroStatusStroke.Thickness = 1
+
+    local macroComboRow = Instance.new("Frame")
+    macroComboRow.Name = "MacroComboRow"
+    macroComboRow.LayoutOrder = 3
+    macroComboRow.BackgroundTransparency = 1
+    macroComboRow.Size = UDim2.new(1, 0, 0, 24)
+    macroComboRow.Parent = contentMacros
+    local macroComboLayout = Instance.new("UIListLayout", macroComboRow)
+    macroComboLayout.FillDirection = Enum.FillDirection.Horizontal
+    macroComboLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    macroComboLayout.Padding = UDim.new(0, 6)
+
+    local macroCombo1Btn = makeBtn(macroComboRow, "COMBO 1", 72, 1, 24)
+    local macroCombo2Btn = makeBtn(macroComboRow, "COMBO 2", 72, 2, 24)
+    local macroCombo3Btn = makeBtn(macroComboRow, "COMBO 3", 72, 3, 24)
+
+    local macroDesc = Instance.new("TextLabel")
+    macroDesc.Name = "MacroDesc"
+    macroDesc.LayoutOrder = 4
+    macroDesc.BackgroundTransparency = 1
+    macroDesc.Size = UDim2.new(1, 0, 0, 28)
+    macroDesc.Font = Enum.Font.Gotham
+    macroDesc.TextSize = 9
+    macroDesc.TextWrapped = true
+    macroDesc.TextXAlignment = Enum.TextXAlignment.Left
+    macroDesc.TextYAlignment = Enum.TextYAlignment.Top
+    macroDesc.TextColor3 = Color3.fromRGB(185, 190, 200)
+    macroDesc.Text = "COMBO 1: SNIPER EXTENDER (Slot4>Z>Slot3>X>Slot1>Z>C hold)"
+    macroDesc.Parent = contentMacros
+
+    local macroRow2 = Instance.new("Frame")
+    macroRow2.Name = "MacroRow2"
+    macroRow2.LayoutOrder = 5
+    macroRow2.BackgroundTransparency = 1
+    macroRow2.Size = UDim2.new(1, 0, 0, 24)
+    macroRow2.Parent = contentMacros
+    local macroRow2Layout = Instance.new("UIListLayout", macroRow2)
+    macroRow2Layout.FillDirection = Enum.FillDirection.Horizontal
+    macroRow2Layout.SortOrder = Enum.SortOrder.LayoutOrder
+    macroRow2Layout.Padding = UDim.new(0, 6)
+
+    local macroKeyBtn = makeBtn(macroRow2, "TECLA MACRO: B", 120, 1, 24)
+    local macroTimingBtn = makeBtn(macroRow2, "TIMING: 1.0x [PADRÃO]", 150, 2, 24)
+    local macroRunBtn = makeBtn(macroRow2, "EXECUTAR / CANCELAR", 132, 3, 24)
+
+    local macroHint = Instance.new("TextLabel")
+    macroHint.Name = "MacroHint"
+    macroHint.LayoutOrder = 6
+    macroHint.BackgroundTransparency = 1
+    macroHint.Size = UDim2.new(1, 0, 0, 24)
+    macroHint.Font = Enum.Font.Gotham
+    macroHint.TextSize = 9
+    macroHint.TextWrapped = true
+    macroHint.TextXAlignment = Enum.TextXAlignment.Left
+    macroHint.TextYAlignment = Enum.TextYAlignment.Top
+    macroHint.TextColor3 = Color3.fromRGB(110, 115, 125)
+    macroHint.Text = "B inicia/cancela. Cancela automático: stun, LALT OFF, alvo morto/SafeZone. Troca slot 1-4 com sync 0ms."
+    macroHint.Parent = contentMacros
+
+    -- ============================ ABA SETTINGS ============================
+    local settingsTitle = Instance.new("TextLabel")
+    settingsTitle.Name = "SettingsTitle"
+    settingsTitle.LayoutOrder = 1
+    settingsTitle.BackgroundTransparency = 1
+    settingsTitle.Size = UDim2.new(1, 0, 0, 16)
+    settingsTitle.Font = Enum.Font.GothamBold
+    settingsTitle.TextSize = 11
+    settingsTitle.TextXAlignment = Enum.TextXAlignment.Left
+    settingsTitle.TextColor3 = K.text
+    settingsTitle.Text = "AJUSTES & EXTRAS"
+    settingsTitle.Parent = contentSettings
+
+    local function makeSettingsRow(name, order)
+        local row = Instance.new("Frame")
+        row.Name = name
+        row.LayoutOrder = order
+        row.BackgroundTransparency = 1
+        row.Size = UDim2.new(1, 0, 0, 24)
+        row.Parent = contentSettings
+        local l = Instance.new("UIListLayout", row)
+        l.FillDirection = Enum.FillDirection.Horizontal
+        l.SortOrder = Enum.SortOrder.LayoutOrder
+        l.Padding = UDim.new(0, 6)
+        l.VerticalAlignment = Enum.VerticalAlignment.Center
+        return row
+    end
+
+    local settingsRow1 = makeSettingsRow("SRow1", 2)
+    local settingsRow2 = makeSettingsRow("SRow2", 3)
+    local settingsRow3 = makeSettingsRow("SRow3", 4)
+    local settingsRow4 = makeSettingsRow("SRow4", 5)
+    local settingsRow5 = makeSettingsRow("SRow5", 6)
+    local settingsRow6 = makeSettingsRow("SRow6", 7)
+
+    -- SETTINGS: botões principais pedidos
+    local hitboxBtn = makeBtn(settingsRow1, "HITBOX+: OFF", 96, 1, 22)
+    local emergencyM1Btn = makeBtn(settingsRow1, "M1 EMERGÊNCIA: ON", 128, 2, 22)
+    local speedBtn = makeBtn(settingsRow1, "SPEED 1.77X: ON", 110, 3, 22)
+
+    local dashBtn = makeBtn(settingsRow2, "DASH+: ON", 86, 1, 22)
+    local distInfoBtn = makeBtn(settingsRow2, "RANGE: 1200", 96, 2, 22)
+    local brilhoBtn = makeBtn(settingsRow2, "BRILHO: EQUILIBRADO", 136, 3, 22)
+
+    local antiShakeBtn = makeBtn(settingsRow3, "ANTI-TREMOR: ON", 112, 1, 22)
+    local islandVisionBtn = makeBtn(settingsRow3, "VISÃO ILHAS: ON", 112, 2, 22)
+
+    -- SETTINGS: toggles secundários (mantidos para não perder funcionalidade)
+    local camBtn = makeBtn(settingsRow4, "CAM: ASSIST", 92, 1, 22)
+    local silentBtn = makeBtn(settingsRow4, "SILENT: ON", 84, 2, 22)
+    local wallBtn = makeBtn(settingsRow4, "WALL: ON", 74, 3, 22)
+    local predBtn = makeBtn(settingsRow4, "PRED: ON", 74, 4, 22)
+
+    local modeBtn = makeBtn(settingsRow5, "AUTO", 64, 1, 22)
+    local aimModeBtn = makeBtn(settingsRow5, "AIM: AUTO", 84, 2, 22)
+    local priorityBtn = makeBtn(settingsRow5, "PRIORITY: SMART", 108, 3, 22)
+    local cursorBtn = makeBtn(settingsRow5, "CURSOR: SHOW", 92, 4, 22)
+
+    local slotBtn = makeBtn(settingsRow6, "SLOT: AUTO", 86, 1, 22)
+    local followBtn = makeBtn(settingsRow6, "FOLLOW: ON", 86, 2, 22)
+    local velBtn = makeBtn(settingsRow6, "VEL: AUTO", 84, 3, 22)
+    local aggrBtn = makeBtn(settingsRow6, "SKILL: ON", 76, 4, 22)
 
     makeDrag(header, panel)
 
@@ -5307,21 +6915,150 @@ createHud = function()
         FollowBtn = followBtn,
         VelBtn = velBtn,
         TriggerBtn = triggerBtn,
+        KillAuraBtn = killAuraBtn,
+        KillAuraInfoLbl = killAuraInfoLbl,
         AggrBtn = aggrBtn,
         FovBtn = fovBtn,
         FovRingBtn = fovRingBtn,
         SpeedBtn = speedBtn,
         DashBtn = dashBtn,
+        BrilhoBtn = brilhoBtn,
+        AntiShakeBtn = antiShakeBtn,
+        IslandVisionBtn = islandVisionBtn,
+        HitboxBtn = hitboxBtn,
+        EmergencyM1Btn = emergencyM1Btn,
+        MacroKeyBtn = macroKeyBtn,
+        MacroTimingBtn = macroTimingBtn,
+        MacroRunBtn = macroRunBtn,
+        MacroStatusLbl = macroStatusLbl,
+        MacroDesc = macroDesc,
+        MacroCombo1Btn = macroCombo1Btn,
+        MacroCombo2Btn = macroCombo2Btn,
+        MacroCombo3Btn = macroCombo3Btn,
+        TabMiraBtn = tabMiraBtn,
+        TabMacrosBtn = tabMacrosBtn,
+        TabSettingsBtn = tabSettingsBtn,
+        ContentMira = contentMira,
+        ContentMacros = contentMacros,
+        ContentSettings = contentSettings,
         AuraButtons = auraButtons,
         RefreshAuraButtons = refreshAuraButtons,
         PlayerRows = {},
     }
+
+    local function refreshMacroUI()
+        local hud = State.HUD
+        if not hud then return end
+        local selected = tonumber(Config.MacroSelected) or 1
+        local statusText = tostring(State.MacroStatus or "PRONTA")
+        local running = State.MacroRunning == true
+
+        if hud.MacroStatusLbl then
+            hud.MacroStatusLbl.Text = "  STATUS: " .. statusText
+            hud.MacroStatusLbl.TextColor3 = running and K.warn or ((statusText == "PRONTA") and K.ok or K.soft)
+            hud.MacroStatusLbl.BackgroundColor3 = running and Color3.fromRGB(34, 28, 14) or K.sunken
+        end
+
+        local desc = "COMBO 1: SNIPER EXTENDER (Slot4>Z>Slot3>X>Slot1>Z>C hold)"
+        if selected == 2 then
+            desc = "COMBO 2: RUSH SORU + CQC (R>Slot1>C>Z>Slot3>Z>X)"
+        elseif selected == 3 then
+            desc = "COMBO 3: FRUIT EXTENDER (Slot2>X>C>Slot1>Z>C>Slot3>X)"
+        end
+        if hud.MacroDesc then hud.MacroDesc.Text = desc end
+
+        local function styleSel(btn, on)
+            if not btn then return end
+            btn.BackgroundColor3 = on and Color3.fromRGB(16, 32, 24) or K.field
+            btn.TextColor3 = on and K.ok or K.soft
+        end
+        styleSel(hud.MacroCombo1Btn, selected == 1)
+        styleSel(hud.MacroCombo2Btn, selected == 2)
+        styleSel(hud.MacroCombo3Btn, selected == 3)
+
+        if hud.MacroKeyBtn then
+            local keyName = "B"
+            pcall(function()
+                local k = Config.MacroKey or Enum.KeyCode.B
+                keyName = string.gsub(k.Name or "B", "^%l", string.upper)
+            end)
+            hud.MacroKeyBtn.Text = "TECLA MACRO: " .. tostring(keyName)
+        end
+
+        if hud.MacroTimingBtn then
+            local scale, _ = getMacroTimingScale()
+            local label = "1.0x [PADRÃO]"
+            if scale == 0.85 then label = "0.85x [TURBO]" end
+            if scale == 1.20 then label = "1.20x [PING ALTO]" end
+            hud.MacroTimingBtn.Text = "TIMING: " .. label
+        end
+
+        if hud.MacroRunBtn then
+            hud.MacroRunBtn.Text = running and "CANCELAR MACRO" or "EXECUTAR MACRO"
+            hud.MacroRunBtn.TextColor3 = running and K.warn or K.ok
+            hud.MacroRunBtn.BackgroundColor3 = running and Color3.fromRGB(40, 28, 12) or Color3.fromRGB(16, 28, 22)
+        end
+    end
+
+    tabMiraBtn.MouseButton1Click:Connect(function() setActiveTab("mira") end)
+    tabMacrosBtn.MouseButton1Click:Connect(function() setActiveTab("macros") end)
+    tabSettingsBtn.MouseButton1Click:Connect(function() setActiveTab("settings") end)
+
+    macroCombo1Btn.MouseButton1Click:Connect(function()
+        Config.MacroSelected = 1
+        refreshMacroUI()
+        updateHud()
+    end)
+    macroCombo2Btn.MouseButton1Click:Connect(function()
+        Config.MacroSelected = 2
+        refreshMacroUI()
+        updateHud()
+    end)
+    macroCombo3Btn.MouseButton1Click:Connect(function()
+        Config.MacroSelected = 3
+        refreshMacroUI()
+        updateHud()
+    end)
+
+    macroTimingBtn.MouseButton1Click:Connect(function()
+        local m = tostring(Config.MacroTimingMode or "padrao"):lower()
+        if m == "padrao" then
+            Config.MacroTimingMode = "turbo"
+        elseif m == "turbo" then
+            Config.MacroTimingMode = "pingalto"
+        else
+            Config.MacroTimingMode = "padrao"
+        end
+        refreshMacroUI()
+        updateHud()
+    end)
+
+    macroRunBtn.MouseButton1Click:Connect(function()
+        if State.MacroRunning then
+            cancelMacro("PRONTA")
+            refreshMacroUI()
+            updateHud()
+        else
+            startMacro(Config.MacroSelected or 1)
+            refreshMacroUI()
+        end
+    end)
+
+    macroKeyBtn.MouseButton1Click:Connect(function()
+        -- Mantém bind fixo em B (pedido do usuário) e mostra status
+        Config.MacroKey = Enum.KeyCode.B
+        refreshMacroUI()
+        updateHud()
+    end)
 
     toggleBtn.MouseButton1Click:Connect(function()
         Config.Enabled = not Config.Enabled
         if not Config.Enabled then
             resetTargetRuntimeState({ clearAim = true })
             clearHighlight()
+            if State.MacroRunning then cancelMacro("PRONTA") end
+            State.KillAuraTarget = nil
+            State.KillAuraLastMode = "none"
             -- Restaura??o imediata ao desligar (OFF)
             restoreNormalMouseAndCamera()
         end
@@ -5426,13 +7163,13 @@ createHud = function()
             Config.FovRadius = 85   -- ULTRA
         elseif r <= 85 then
             Config.FovEnabled = true
-            Config.FovRadius = 115  -- CIR?RGICO
+            Config.FovRadius = 115  -- CIRÚRGICO
         elseif r <= 115 then
             Config.FovEnabled = true
-            Config.FovRadius = 180  -- A?REO
+            Config.FovRadius = 180  -- AÉREO
         else
             Config.FovEnabled = false
-            -- mant?m ?ltimo raio como refer?ncia/retorno
+            -- mantém último raio como referência/retorno
             Config.FovRadius = 115
         end
         updateFovCircle()
@@ -5460,6 +7197,60 @@ createHud = function()
 
     dashBtn.MouseButton1Click:Connect(function()
         Config.DashBoostEnabled = not (Config.DashBoostEnabled == true)
+        updateHud()
+    end)
+
+    brilhoBtn.MouseButton1Click:Connect(function()
+        Config.BrightnessBalanceEnabled = not (Config.BrightnessBalanceEnabled == true)
+        if Config.BrightnessBalanceEnabled == true then
+            applyBrightnessBalance()
+        else
+            -- PADRÃO: restaura valores originais do Lighting
+            pcall(function()
+                if VisualOriginals.Brightness ~= nil then Lighting.Brightness = VisualOriginals.Brightness end
+                if VisualOriginals.ExposureCompensation ~= nil then Lighting.ExposureCompensation = VisualOriginals.ExposureCompensation end
+                if VisualOriginals.OutdoorAmbient ~= nil then Lighting.OutdoorAmbient = VisualOriginals.OutdoorAmbient end
+            end)
+        end
+        updateHud()
+    end)
+
+    antiShakeBtn.MouseButton1Click:Connect(function()
+        Config.AntiShakeEnabled = not (Config.AntiShakeEnabled == true)
+        updateHud()
+    end)
+
+    islandVisionBtn.MouseButton1Click:Connect(function()
+        Config.IslandVisionEnabled = not (Config.IslandVisionEnabled == true)
+        if Config.IslandVisionEnabled == true then
+            applyIslandVision()
+        else
+            -- restaura neblina/atmosfera originais
+            pcall(function()
+                if VisualOriginals.FogEnd ~= nil then Lighting.FogEnd = VisualOriginals.FogEnd end
+                local atmo = getCurrentAtmosphere() or VisualOriginals.Atmosphere
+                if atmo and VisualOriginals.AtmosphereDensity ~= nil then
+                    atmo.Density = VisualOriginals.AtmosphereDensity
+                end
+            end)
+        end
+        updateHud()
+    end)
+
+    hitboxBtn.MouseButton1Click:Connect(function()
+        Config.HitboxExpanderEnabled = not (Config.HitboxExpanderEnabled == true)
+        if not Config.HitboxExpanderEnabled then
+            restoreAllExpandedHRPs()
+        end
+        updateHud()
+    end)
+
+    emergencyM1Btn.MouseButton1Click:Connect(function()
+        Config.EmergencyM1Enabled = not (Config.EmergencyM1Enabled == true)
+        if not Config.EmergencyM1Enabled then
+            State.EmergencyBarrageUntil = 0
+            State.EmergencyBestTarget = nil
+        end
         updateHud()
     end)
 
@@ -5519,7 +7310,7 @@ createHud = function()
     end)
 
     priorityBtn.MouseButton1Click:Connect(function()
-        -- alterna prioridade do alvo autom?tico
+        -- alterna prioridade do alvo automático
         local modes = { "smart", "closest", "lowest_hp" }
         Config.TargetPriority = Config.TargetPriority or "smart"
         local idx = 1
@@ -5536,7 +7327,7 @@ createHud = function()
     end)
 
     distInfoBtn.MouseButton1Click:Connect(function()
-        -- cicla raio de aquisi??o autom?tica (padr?o 1200 = metade de 1 ilha)
+        -- cicla raio de aquisição automática (padrão 1200 = metade de 1 ilha)
         local ranges = { 1200, 1500, 2500, 3500, 4500, 8000, 10000, 16000, 25000, 35000 }
         local cur = tonumber(Config.SelectionRadius) or 1200
         local idx = 0
@@ -5544,7 +7335,7 @@ createHud = function()
             if v == cur then idx = i break end
         end
         if idx == 0 then
-            -- valor customizado: pega o pr?ximo maior
+            -- valor customizado: pega o próximo maior
             for i, v in ipairs(ranges) do
                 if v > cur then idx = i - 1 break end
             end
@@ -5606,10 +7397,23 @@ createHud = function()
         updateHud()
     end)
 
+    killAuraBtn.MouseButton1Click:Connect(function()
+        Config.KillAuraEnabled = not (Config.KillAuraEnabled == true)
+        if not Config.KillAuraEnabled then
+            State.KillAuraTarget = nil
+            State.KillAuraLastMode = "none"
+        end
+        updateHud()
+    end)
+
     aggrBtn.MouseButton1Click:Connect(function()
         Config.AggressiveSilent = not Config.AggressiveSilent
         updateHud()
     end)
+
+    State.RefreshMacroUI = refreshMacroUI
+    setActiveTab("mira")
+    refreshMacroUI()
 
     State.ListDirty = true
     refreshPlayerList(true)
@@ -5750,7 +7554,27 @@ getTargetSilhouetteRect = function(targetPlayer)
     local rootPos = hrp.Position
     local torsoPos = (torso and torso.Parent and torso.Position) or (rootPos + Vector3.new(0, 0.5, 0))
 
-    local hrpSize = (hrp and hrp.Size) or Vector3.new(2, 2, 1)
+    -- Usa tamanho anat?mico original (ignora expans?o 12x12x12 do HITBOX+ para manter moldura/FOV limpos)
+    local hrpSize = nil
+    if type(getOriginalHRPSizeValue) == "function" then
+        hrpSize = getOriginalHRPSizeValue(targetPlayer)
+    else
+        local orig = OriginalHRPSize and OriginalHRPSize[targetPlayer]
+        if typeof(orig) == "Vector3" then
+            hrpSize = orig
+        elseif type(orig) == "table" and typeof(orig.Size) == "Vector3" then
+            hrpSize = orig.Size
+        end
+    end
+    if typeof(hrpSize) ~= "Vector3" then
+        local rawHrpSize = (hrp and hrp.Size) or Vector3.new(2, 2, 1)
+        -- fallback defensivo: se por algum motivo estiver expandido sem original salvo, n?o usar 12x12x12 na UI
+        if ExpandedHRPPlayers and ExpandedHRPPlayers[targetPlayer] and typeof(rawHrpSize) == "Vector3" and (rawHrpSize.X >= 10 or rawHrpSize.Z >= 10 or rawHrpSize.Y >= 10) then
+            hrpSize = Vector3.new(2, 2, 1)
+        else
+            hrpSize = rawHrpSize
+        end
+    end
     local headSize = (head and head.Parent and head.Size) or Vector3.new(1, 1, 1)
     local torsoSize = (torso and torso.Parent and torso.Size) or Vector3.new(2, 2, 1)
 
@@ -5971,6 +7795,31 @@ local function onStep(dt)
         end
     end
 
+    -- Visuais leves (funcionam mesmo com aimbot OFF)
+    if Config.AntiShakeEnabled == true and hum and hum.Parent then
+        pcall(function()
+            if hum.CameraOffset ~= Vector3.zero then
+                hum.CameraOffset = Vector3.zero
+            end
+        end)
+    end
+    -- Brilho/VIS?O ILHAS: aplica por frame (leve) para resistir a overrides do mapa
+    if Config.BrightnessBalanceEnabled == true then
+        pcall(function()
+            if Lighting.Brightness ~= 1.25 then Lighting.Brightness = 1.25 end
+            if Lighting.ExposureCompensation ~= -0.25 then Lighting.ExposureCompensation = -0.25 end
+            local targetAmb = Color3.fromRGB(135, 140, 150)
+            if Lighting.OutdoorAmbient ~= targetAmb then Lighting.OutdoorAmbient = targetAmb end
+        end)
+    end
+    if Config.IslandVisionEnabled == true then
+        pcall(function()
+            if Lighting.FogEnd < 100000 then Lighting.FogEnd = 100000 end
+            local atmo = getCurrentAtmosphere()
+            if atmo and atmo.Density ~= 0 then atmo.Density = 0 end
+        end)
+    end
+
     if not Config.Enabled then
         -- OFF: n?o sobrescrever nenhuma propriedade de c?mera ou mouse no onStep.
         -- O reset for?ado (sens + behavior + cursor + pulso de c?mera) roda UMA vez na transi??o ON->OFF.
@@ -5995,6 +7844,12 @@ local function onStep(dt)
         clearHighlight()
         updateFovCircle()
         updateAimIndicator()
+        restoreAllExpandedHRPs()
+        State.EmergencyBarrageUntil = 0
+        State.EmergencyBestTarget = nil
+        if State.MacroRunning then
+            cancelMacro("PRONTA")
+        end
         State.HudAccum = (State.HudAccum or 0) + (dt or 0)
         if State.HudAccum >= 0.15 then
             State.HudAccum = 0
@@ -6040,7 +7895,17 @@ local function onStep(dt)
 
     -- Mobilidade avan?ada (somente LALT/ON). OFF j? retornou acima.
     local dtMove = math.clamp(tonumber(dt) or 0, 0, 0.05)
-    if Config.Enabled == true and root and root.Parent and hum and hum.Parent then
+    local localStunned = isLocalPlayerStunned(hum, root, (LP and LP.Character))
+    State.LocalStunned = localStunned
+    if localStunned then
+        -- Stun/grab/knockback: encerra impulso de dash em andamento e pausa mobilidade
+        if (tonumber(State.DashActiveUntil) or 0) > 0 or State.DashDir ~= nil then
+            State.DashActiveUntil = 0
+            State.DashDir = nil
+        end
+    end
+
+    if Config.Enabled == true and root and root.Parent and hum and hum.Parent and (not localStunned) then
         -- SPEED 1.77X: deslocamento extra fluido por dt (n?o mexe em WalkSpeed; evita rubberband)
         if Config.SpeedBoostEnabled == true then
             local moveDir = nil
@@ -6102,17 +7967,44 @@ local function onStep(dt)
         if aimPos then
             local rawPredicted = aimPos
             local snapActive = ((tonumber(State.SkillSnapUntil) or 0) > nowClock()) or ((tonumber(State.SkillSnapFrames) or 0) > 0) or ((tonumber(State.PulseSnapFrames) or 0) > 0)
+
+            -- Paralaxe 3? pessoa:
+            -- CQC < 45 studs (Fase 1, intacto): linha peito(personagem) -> alvo, projetada a 120 studs.
+            -- M?dia/Longa 45-450 studs (Fase 2): linha do torso (MyRoot+Y1.2) -> ponto futuro predito, projetada al?m do alvo.
+            do
+                local myRootNow = State.MyRoot
+                if myRootNow and myRootNow.Parent then
+                    local dist3DNow = (aimPos - myRootNow.Position).Magnitude
+                    if dist3DNow < 45 then
+                        local chestPos = myRootNow.Position
+                        local dirToTarget = (aimPos - chestPos)
+                        if dirToTarget.Magnitude > 1e-4 then
+                            rawPredicted = chestPos + (dirToTarget.Unit * 120)
+                        end
+                    elseif dist3DNow <= 450 then
+                        local predictedPos = rawPredicted
+                        local originParallax = myRootNow.Position + Vector3.new(0, 1.2, 0)
+                        local rayDir = (predictedPos - originParallax)
+                        if rayDir.Magnitude > 1e-4 then
+                            local rayUnit = rayDir.Unit
+                            local cameraAimTarget = originParallax + rayUnit * (rayDir.Magnitude + 90)
+                            rawPredicted = cameraAimTarget
+                        end
+                    end
+                end
+            end
+
             local visualAim
             if snapActive then
                 -- Pulse-Snap 1:1 (combo/extender): alpha=1.0 por 5 frames (press+release)
                 visualAim = rawPredicted
                 State.SmoothedAimPoint = rawPredicted
             else
-                visualAim = smoothAimPoint(aimPos, dt) or aimPos
+                visualAim = smoothAimPoint(rawPredicted, dt) or rawPredicted
             end
             State.AimPointRawPredicted = rawPredicted
             State.AimPointVisual = visualAim
-            -- Compat: AimPoint aponta para o RAW (sem dupla suavização no follow/camera)
+            -- Compat: AimPoint aponta para o RAW (sem dupla suaviza??o no follow/camera)
             State.AimPoint = rawPredicted
             State.LastAimPointAt = nowClock()
             if dist and dist == dist then
@@ -6134,12 +8026,37 @@ local function onStep(dt)
             if fallbackPos then
                 local rawPredicted = fallbackPos
                 local snapActive = ((tonumber(State.SkillSnapUntil) or 0) > nowClock()) or ((tonumber(State.SkillSnapFrames) or 0) > 0) or ((tonumber(State.PulseSnapFrames) or 0) > 0)
+
+                -- Paralaxe 3? pessoa (fallback): CQC <45 intacto; m?dia/longa 45-450 studs
+                do
+                    local myRootNow = State.MyRoot
+                    if myRootNow and myRootNow.Parent then
+                        local dist3DNow = (fallbackPos - myRootNow.Position).Magnitude
+                        if dist3DNow < 45 then
+                            local chestPos = myRootNow.Position
+                            local dirToTarget = (fallbackPos - chestPos)
+                            if dirToTarget.Magnitude > 1e-4 then
+                                rawPredicted = chestPos + (dirToTarget.Unit * 120)
+                            end
+                        elseif dist3DNow <= 450 then
+                            local predictedPos = rawPredicted
+                            local originParallax = myRootNow.Position + Vector3.new(0, 1.2, 0)
+                            local rayDir = (predictedPos - originParallax)
+                            if rayDir.Magnitude > 1e-4 then
+                                local rayUnit = rayDir.Unit
+                                local cameraAimTarget = originParallax + rayUnit * (rayDir.Magnitude + 90)
+                                rawPredicted = cameraAimTarget
+                            end
+                        end
+                    end
+                end
+
                 local visualAim
                 if snapActive then
                     visualAim = rawPredicted
                     State.SmoothedAimPoint = rawPredicted
                 else
-                    visualAim = smoothAimPoint(fallbackPos, dt) or fallbackPos
+                    visualAim = smoothAimPoint(rawPredicted, dt) or rawPredicted
                 end
                 State.AimPointRawPredicted = rawPredicted
                 State.AimPointVisual = visualAim
@@ -6166,6 +8083,29 @@ local function onStep(dt)
         State.TargetOnScreen = false
         State.TargetInFront = false
         State.TargetIsOffscreen = true
+    end
+
+    -- CQC < 45 studs: Auto-Face seguro (Yaw horizontal) durante SkillSnap (M1/Z/X/C/V/F)
+    -- Stun/grab/knockback: pausa Auto-Face (n?o gira boneco preso), mas mant?m c?mera teleguiada livre.
+    if Config.Enabled == true and State.Locked ~= nil and (State.LocalStunned ~= true) then
+        local snapActiveNow = (tonumber(State.CombatSnapUntil) or 0) > nowClock()
+        if snapActiveNow then
+            local myRootFace = State.MyRoot
+            local aimFace = State.AimPointRawPredicted or State.AimPoint or State.LastKnownAimPos
+            if myRootFace and myRootFace.Parent and typeof(aimFace) == "Vector3" then
+                local distFace = (aimFace - myRootFace.Position).Magnitude
+                if distFace < 45 then
+                    local look = aimFace - myRootFace.Position
+                    local flat = Vector3.new(look.X, 0, look.Z)
+                    if flat.Magnitude > 0.01 then
+                        local posF = myRootFace.Position
+                        pcall(function()
+                            myRootFace.CFrame = CFrame.lookAt(posF, posF + flat.Unit)
+                        end)
+                    end
+                end
+            end
+        end
     end
 
     -- 1) C?mera Teleguiada / Camera Assist primeiro (atualiza Camera.CFrame)
@@ -6251,6 +8191,18 @@ local function onStep(dt)
         State.CameraSmoothedTarget = nil
     end
 
+    -- Hitbox Expander Seguro (ON enquanto LALT ON + toggle ON)
+    applyHitboxExpander()
+
+    -- Emerg?ncia M1 (1vX): monitora dano/stun pr?ximos
+    updateEmergencyBarrageState()
+
+    -- Cancela macro automaticamente se stun/LALT off/alvo inv?lido-safezone
+    cancelMacroIfNeededByState()
+
+    -- Kill Aura (Auto-Attack 360) - loop dedicado com cooldown interno
+    processKillAura(dt)
+
     -- Atualiza FOV/silhueta antes do trigger (trigger usa a caixa projetada)
     updateFovCircle()
 
@@ -6290,47 +8242,21 @@ getCycleCandidates = function()
                 end
             end
             if rootPos then
-                local aimPos = getDynamicAimPoint(e)
-                if not aimPos then
-                    local base = tonumber(Config.AimHeightOffset) or 0
-                    local approxChest = rootPos + Vector3.new(0, 1.2 + base, 0)
-                    local approxHead = rootPos + Vector3.new(0, 2.2 + base, 0)
-                    aimPos = approxChest:Lerp(approxHead, getCameraPitchDown())
-                end
-
                 local dist = (rootPos - myRoot.Position).Magnitude
                 local maxRange = tonumber(Config.SelectionRadius) or 1200
                 if dist <= maxRange then
-                    local screenDist, onScreen, inFront = getScreenDist(aimPos)
-                    local lookDot, _ = getCameraLookAlignment(aimPos)
-                    local dot = tonumber(lookDot) or -1
-                    local sDist = tonumber(screenDist) or huge
-                    local fovR = tonumber(Config.FovRadius) or 115
-                    local wideFrontRadius = (fovR * 2.0) -- 2x maior que o FOV padr?o
-
-                    -- Cone frontal G: 2x o FOV padr?o (FovRadius*2.0) + lookDot >= 0.45
-                    -- Pega oponentes vis?veis na ?rea frontal sem puxar quem est? muito fora do campo de vis?o.
-                    local frontOk = (inFront == true) and ((dot >= 0.45) or (onScreen == true and sDist <= wideFrontRadius))
-                    if frontOk then
-                        table.insert(out, {
-                            player = p,
-                            screenDist = sDist,
-                            dist = dist,
-                            lookDot = dot,
-                        })
-                    end
+                    -- 360? (frente + costas): sem restri??o frontal/lookDot para tecla G
+                    table.insert(out, {
+                        player = p,
+                        dist = dist,
+                    })
                 end
             end
         end
     end
 
     table.sort(out, function(a, b)
-        -- Prioriza quem est? mais no centro visual; offscreen entra pelo cone frontal (lookDot/dist)
-        local aOn = (a.screenDist or huge) < huge
-        local bOn = (b.screenDist or huge) < huge
-        if aOn ~= bOn then return aOn end
-        if a.screenDist ~= b.screenDist then return (a.screenDist or huge) < (b.screenDist or huge) end
-        if (a.lookDot or -1) ~= (b.lookDot or -1) then return (a.lookDot or -1) > (b.lookDot or -1) end
+        -- 360?: prioridade por proximidade (permite pegar inimigo atr?s instantaneamente)
         if a.dist ~= b.dist then return a.dist < b.dist end
         local an = (a.player and (a.player.DisplayName or a.player.Name)) or ""
         local bn = (b.player and (b.player.DisplayName or b.player.Name)) or ""
@@ -6364,6 +8290,8 @@ cycleTargetNext = function()
     State.ManualLock = chosen
     State.Locked = chosen
     State.LastVisibleAt = nowClock()
+    State.FlickSnapUntil = nowClock() + 0.12
+    State.CameraSmoothedTarget = nil
     State.LastValidAt = nowClock()
     State.LastSwitchAt = nowClock()
     resetTargetRuntimeState({ clearAim = true })
@@ -6433,21 +8361,27 @@ local function bindInput()
                 local myHum = State.MyHum
                 local myRoot = State.MyRoot
                 if myHum and myHum.Parent and myRoot and myRoot.Parent then
-                    local dir = nil
-                    pcall(function() dir = myHum.MoveDirection end)
-                    if typeof(dir) ~= "Vector3" or dir.Magnitude < 0.05 then
-                        local cam = State.Camera or Workspace.CurrentCamera
-                        if cam then
-                            local lv = cam.CFrame.LookVector
-                            dir = Vector3.new(lv.X, 0, lv.Z)
-                        end
+                    if isLocalPlayerStunned(myHum, myRoot, myHum.Parent) then
+                        -- Stun/grab/knockback: n?o dispara dash e encerra impulso em andamento
+                        State.DashActiveUntil = 0
+                        State.DashDir = nil
                     else
-                        dir = Vector3.new(dir.X, 0, dir.Z)
-                    end
-                    if typeof(dir) == "Vector3" and dir.Magnitude > 0.01 then
-                        State.DashDir = dir.Unit
-                        local dur = tonumber(Config.DashBoostDuration) or 0.22
-                        State.DashActiveUntil = nowClock() + math.clamp(dur, 0.05, 0.5)
+                        local dir = nil
+                        pcall(function() dir = myHum.MoveDirection end)
+                        if typeof(dir) ~= "Vector3" or dir.Magnitude < 0.05 then
+                            local cam = State.Camera or Workspace.CurrentCamera
+                            if cam then
+                                local lv = cam.CFrame.LookVector
+                                dir = Vector3.new(lv.X, 0, lv.Z)
+                            end
+                        else
+                            dir = Vector3.new(dir.X, 0, dir.Z)
+                        end
+                        if typeof(dir) == "Vector3" and dir.Magnitude > 0.01 then
+                            State.DashDir = dir.Unit
+                            local dur = tonumber(Config.DashBoostDuration) or 0.22
+                            State.DashActiveUntil = nowClock() + math.clamp(dur, 0.05, 0.5)
+                        end
                     end
                 end
             end
@@ -6462,6 +8396,9 @@ local function bindInput()
         if uType == Enum.UserInputType.MouseButton1 then
             if Config.Enabled and State.Locked then
                 armPulseSnap(0.22)
+                State.CombatSnapUntil = math.max(tonumber(State.CombatSnapUntil) or 0, nowClock() + 0.22)
+                State.LastCombatKeyCode = "M1"
+                State.LastCombatKeyAt = nowClock()
             end
             return
         end
@@ -6473,6 +8410,11 @@ local function bindInput()
             armPulseSnap(0.22)
             if key == Enum.KeyCode.R then
                 State.SoruSnapUntil = math.max(tonumber(State.SoruSnapUntil) or 0, nowClock() + 0.22)
+            else
+                -- Auto-Face CQC: apenas M1/Z/X/C/V/F (R/Soru n?o entra)
+                State.CombatSnapUntil = math.max(tonumber(State.CombatSnapUntil) or 0, nowClock() + 0.22)
+                State.LastCombatKeyCode = key
+                State.LastCombatKeyAt = nowClock()
             end
         end
 
@@ -6493,6 +8435,9 @@ local function bindInput()
             if not Config.Enabled then
                 resetTargetRuntimeState({ clearAim = true })
                 clearHighlight()
+                if State.MacroRunning then cancelMacro("PRONTA") end
+                State.KillAuraTarget = nil
+                State.KillAuraLastMode = "none"
                 -- Restaura??o imediata ao desligar (LALT/OFF)
                 restoreNormalMouseAndCamera()
             end
@@ -6522,9 +8467,20 @@ local function bindInput()
                     State.LastKnownAimAt = nowClock()
                     State.LastKnownAimPlayer = chosen
                 end
+                -- Flick/Snap instant?neo de c?mera ao trocar alvo no G (0.12s, alpha 1.0, 360?)
+                State.FlickSnapUntil = nowClock() + 0.12
             end
             refreshPlayerList(true)
             updateHud()
+
+        elseif key == (Config.MacroKey or Enum.KeyCode.B) then
+            -- Macro: B inicia; B de novo cancela na hora
+            if State.MacroRunning then
+                cancelMacro("PRONTA")
+                updateHud()
+            else
+                startMacro(Config.MacroSelected or 1)
+            end
 
         else
             -- Troca r?pida 1-4: aplica imediatamente (0ms) a bal?stica do slot (sem esperar tool, sem mudar cor global)
@@ -6583,7 +8539,15 @@ local function destroy()
     State.Stopped = true
     Config.Enabled = false
 
+    restoreAllExpandedHRPs()
+    State.EmergencyBarrageUntil = 0
+    State.EmergencyBestTarget = nil
+    if State.MacroRunning then cancelMacro("PRONTA") end
+    State.KillAuraTarget = nil
+    State.KillAuraLastMode = "none"
+
     restoreNormalMouseAndCamera()
+    restoreVisualOriginals()
     State.CursorHiddenApplied = false
 
     clearHighlight()
